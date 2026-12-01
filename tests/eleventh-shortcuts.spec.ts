@@ -39,10 +39,10 @@ test('URL drops at root and into a collection preserve inspected identity, icon,
   await host(page); await page.goto('/?mode=native&section=projects');
   await urlDrop(page, page.locator('.cp-content'), 'text/plain');
   await expect.poll(() => page.evaluate(() => (window as any).__state().projects.some((p: any) => p.items[0].path === 'https://example.com/work'))).toBe(true);
-  const card = page.locator('.project-card').filter({ has: page.getByRole('button', { name: '修改 资料', exact: true }) });
+  const card = page.locator('.project-card').filter({ has: page.getByRole('button', { name: '资料', exact: true }) });
   await urlDrop(page, card, 'text/uri-list');
   await expect.poll(() => page.evaluate(() => (window as any).__state().projects.find((p: any) => p.id === 'docs').items.length)).toBe(2);
-  await page.getByRole('button', { name: '修改 资料', exact: true }).click();
+  await page.getByRole('button', { name: '资料', exact: true }).click();
   await expect(page.getByLabel('入口 2 名称')).toHaveValue('Example 工作台');
   await expect(page.getByLabel('入口 2 路径')).toHaveValue('https://example.com/work');
   await page.getByLabel('入口 2 备注').fill('客户参考页'); await page.getByRole('button', { name: '保存项目' }).click();
@@ -90,14 +90,15 @@ test('edit X removes only a reference and extracting a group member preserves th
 test('card center merges while an edge reorders when dragging from either icon or handle', async ({ page }) => {
   await host(page); await page.goto('/?mode=native&section=projects');
   const sourceIcon = page.getByRole('button', { name: '编辑 创作' });
-  const target = page.locator('.project-card').filter({ has: page.getByRole('button', { name: '修改 资料', exact: true }) });
+  const target = page.locator('.project-card').filter({ has: page.getByRole('button', { name: '资料', exact: true }) });
   await sourceIcon.dragTo(target);
   await expect.poll(() => page.evaluate(() => (window as any).__state().projects.length)).toBe(1);
 
   const three = structuredClone(seed); three.projects.push({ id: 'more', name: '更多', description: '', color: 'blue', pinned: true, items: [{ id: 'm', name: 'M', path: 'C:\\M', kind: 'folder' }] });
   const p2 = await page.context().newPage(); await host(p2, three); await p2.goto('/?mode=native&section=projects');
+  await p2.getByRole('button',{name:'管理快捷项', exact:true}).click();
   const handle = p2.getByRole('button', { name: '拖动排序 创作' });
-  const edge = p2.locator('.project-card').filter({ has: p2.getByRole('button', { name: '修改 更多', exact: true }) });
+  const edge = p2.locator('.project-card').filter({ has: p2.getByRole('button', { name: '更多', exact: true }) });
   const box = await edge.boundingBox(); await handle.hover(); await p2.mouse.down(); await p2.mouse.move(box!.x + box!.width / 2, box!.y + 2); await p2.mouse.up();
   await expect.poll(() => p2.evaluate(() => (window as any).__state().projects.map((p: any) => p.id))).toEqual(['docs', 'apps', 'more']);
 });
@@ -123,7 +124,15 @@ test('a group entry can be dragged out and then dragged into another group witho
   await page.getByRole('button', { name: '打开 创作 主目录，长按展开堆叠', exact: true }).press('ArrowDown');
   const source = page.locator('.group-entry-row .stack-item[data-item-id="ps"]');
   await expect.poll(() => page.locator('.stack-panel').evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
-  await source.dragTo(page.locator('.dock-launchers'));
+  const rail = page.locator('.dock-launchers');
+  const gap = await rail.evaluate(el => {
+    const rect = el.getBoundingClientRect(), y = rect.height / 2;
+    for (let x = Math.floor(rect.width) - 2; x >= 1; x--) {
+      if (document.elementFromPoint(rect.left + x, rect.top + y) === el) return { x, y };
+    }
+    throw new Error('The launcher row has no empty drop target');
+  });
+  await source.dragTo(rail, {targetPosition:gap});
   await expect.poll(() => page.evaluate(() => (window as any).__state().projects.some((p: any) => p.items.length === 1 && p.items[0].id === 'ps'))).toBe(true);
   await page.getByRole('button', { name: '打开 资料 主目录，长按展开堆叠', exact: true }).press('ArrowDown');
   const detached = page.locator('.dock-slot').filter({ hasText: 'Photoshop' }).locator('.dock-project');

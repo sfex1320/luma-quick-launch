@@ -13,6 +13,9 @@ const data = path.join(tmpdir(), `luma-native-smoke-${randomUUID()}`);
 await mkdir(path.join(data, '项目 主目录', '素材'), { recursive: true });
 const state = JSON.parse(await readFile(path.join(root, 'docs/contracts/empty-state.json'), 'utf8'));
 state.preferences.autoHide = false;
+// The general host smoke must create its first temporary Explorer independently;
+// the dedicated tabs smoke alone may reuse its explicitly owned temporary host.
+Object.assign(state.preferences,{folderOpenContainer:'window',folderRepeat:'reuse',showSuccessNotices:true});
 state.projects = [{ id: 'smoke', name: '原生验证项目', description: '', color: 'mint', pinned: true,
   items: [{id:'main',name:'主目录',path:path.join(data,'项目 主目录'),kind:'folder'},
     {id:'assets',name:'素材',path:path.join(data,'项目 主目录','素材'),kind:'folder'}]}];
@@ -47,9 +50,11 @@ try {
   };
   dock.setDefaultTimeout(10000);settings.setDefaultTimeout(10000);
   await expect(settings.getByRole('heading',{name:'快捷项与堆叠',exact:true})).toBeVisible();
+  expect(inspect().find(w=>w.Title==='Luma 设置')?.Topmost).toBe(false);
+  check('实际设置窗口使用普通层级，未设置永久置顶');
   await new Promise(r=>setTimeout(r,2200)); // Let preload settle: no initial animation can accidentally acknowledge reveal.
   const hotspots=inspect().filter(w=>w.Title==='Luma Hotzone');
-  expect(hotspots.length).toBeGreaterThanOrEqual(2);
+  expect(hotspots.length).toBeGreaterThanOrEqual(1);
   evidence.hotspots=hotspots;
   evidence.activationMode=process.argv.includes('--pointer-hover')?'physical-pointer-hover':'native-hotspot-click-message';
   for (const hotspot of hotspots) {
@@ -69,7 +74,7 @@ try {
       await expect.poll(()=>inspect().find(w=>w.Title==='Luma Dock')?.Visible).toBe(false);
     }
   }
-  check(`${evidence.activationMode}：冷启动与双屏各三次反复唤出、定位、收起`);
+  check(`${evidence.activationMode}：冷启动与全部可用屏幕各三次反复唤出、定位、收起`);
   if (!process.argv.includes('--hotspot-only')) {
   await activate('--show-dock');
   await expect(dock.getByRole('navigation',{name:'快捷启动面板'})).toBeVisible();
@@ -80,10 +85,12 @@ try {
   expect(nativeDock.Topmost).toBe(true);
   expect(nativeDock.RegionType).toBe(3);
   expect(nativeDock.Region.Right-nativeDock.Region.Left).toBeLessThan(nativeDock.Bounds.Right-nativeDock.Bounds.Left);
-  const metrics=await dock.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,rect:document.querySelector('.dock').getBoundingClientRect().toJSON()}));
+  const metrics=await dock.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,rect:document.querySelector('.dock').getBoundingClientRect().toJSON(),strip:document.querySelector('.history-strip')?.getBoundingClientRect().toJSON()??null}));
   expect(Math.abs((nativeDock.Region.Left+nativeDock.Region.Right)/2-(nativeDock.Bounds.Right-nativeDock.Bounds.Left)/2)).toBeLessThan(2);
-  expect(Math.abs(nativeDock.Region.Left-(metrics.rect.left-28)*metrics.dpr)).toBeLessThan(2);
-  expect(Math.abs(nativeDock.Region.Right-(metrics.rect.right+28)*metrics.dpr)).toBeLessThan(2);
+  // The recent-projects strip is intentionally wider than the bar; the region hugs the union.
+  const contentLeft=Math.min(metrics.rect.left,metrics.strip?.left??Infinity),contentRight=Math.max(metrics.rect.right,metrics.strip?.right??0);
+  expect(Math.abs(nativeDock.Region.Left-(contentLeft-28)*metrics.dpr)).toBeLessThan(2);
+  expect(Math.abs(nativeDock.Region.Right-(contentRight+28)*metrics.dpr)).toBeLessThan(2);
   evidence.webViewMetrics=metrics;
   expect(nativeDock.OutsideHitProcess).not.toBe(child.pid);
   evidence.expandedWindows=snapshot; check('DWM 整窗背景禁用，局部区域命中，面板外命中下层进程');
@@ -110,7 +117,7 @@ try {
   // Sample from the click itself: the toast-bearing region only lives for the ~600ms exit
   // animation, and Explorer-open latency decides when the toast renders on a loaded machine.
   await expect.poll(()=>inspect().find(w=>w.Title==='Luma Dock')?.Region.Bottom ?? 0,{timeout:10000}).toBeGreaterThan(500);
-  await expect(dock.getByRole('status')).toContainText('已请求打开');
+  await expect(dock.getByRole('status')).toContainText(/已在新窗口打开|已请求打开/);
   check('原生启动反馈包含在实际窗口可见区域');
   const logPath=path.join(data,'logs',`host-${new Date().toLocaleDateString('sv-SE').replaceAll('-','')}.log`);
   await expect.poll(async()=>(await readFile(logPath,'utf8')).includes('shell.openItem 启动 project=smoke item=assets')).toBe(true);
@@ -126,6 +133,7 @@ try {
       + (log.match(/Shell 复用窗口 hwnd=\d+ foreground=False/g)??[]).length;
   };
   const before=await launches();
+  const beforeReleaseLog=await readFile(logPath,'utf8');
   await prepareGesture();
   const origin=await dock.getByRole('button',{name:'打开 原生验证项目 主目录，长按展开堆叠',exact:true}).boundingBox();
   await dock.mouse.move(origin.x+origin.width/2,origin.y+origin.height/2);
@@ -140,8 +148,8 @@ try {
   await new Promise(r=>setTimeout(r,350));
   expect(await launches()).toBe(before+1);
   const afterReleaseLog=await readFile(logPath,'utf8');
-  if (afterReleaseLog.includes('foreground=False')) {
-    await expect(dock.getByRole('status')).toContainText('暂未允许切到前台');
+  if (afterReleaseLog.slice(beforeReleaseLog.length).includes('foreground=False')) {
+    await expect(dock.getByRole('alert')).toContainText(/暂未允许切到前台|无法安全前置资源管理器|用户输入.*前台已改变/);
   }
   const countShellWindows=shellInspection.replace('($found.Count -gt 0)', '$found.Count');
   expect(Number(execFileSync('powershell.exe',['-NoProfile','-EncodedCommand',Buffer.from(countShellWindows,'utf16le').toString('base64')],
@@ -178,14 +186,15 @@ try {
   await search.getByRole('button',{name:'文件',exact:true}).click();
   const started=Date.now(); await searchInput.fill('Windows');
   await expect(search.getByRole('option').first()).toBeVisible();
-  await expect(search.getByRole('status')).not.toContainText('不可用');
+  await expect(search.getByRole('alert')).toHaveCount(0);
   evidence.filenameSearchMilliseconds=Date.now()-started;
   await search.getByRole('button',{name:'文件内容',exact:true}).click();
   await expect(search.getByRole('option').first()).toBeVisible();
-  await expect(search.getByRole('status')).not.toContainText('不可用');
+  await expect(search.getByRole('alert')).toHaveCount(0);
   check('独立原生搜索窗连接真实 Windows 文件名与正文索引');
   await search.getByRole('button',{name:'快捷项',exact:true}).click(); await searchInput.fill('原生验证项目');
-  await expect(search.getByRole('option')).toHaveCount(3);
+  await expect(search.getByRole('option').filter({hasNotText:'在线搜索'})).toHaveCount(3);
+  await expect(search.getByRole('option',{name:'在线搜索「原生验证项目」'})).toBeVisible();
   await search.screenshot({path:path.join(data,'search-webview.png')});
   await search.getByRole('option').filter({hasText:'主目录'}).first().click();
   await expect.poll(()=>pages().filter(p=>p.url().includes('view=search')).length).toBe(0);

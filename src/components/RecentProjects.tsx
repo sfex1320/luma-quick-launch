@@ -14,7 +14,7 @@ export function RecentProjects({ projectId, item, limit, filter, leadingColumns 
   useLayoutEffect(() => {
     const panel = root.current?.closest<HTMLElement>('.stack-panel'); if (!panel) return;
     const resize = () => { panel.style.width = `${Math.min(innerWidth - 32, (leadingColumns + 1) * 402 + 14)}px`; panel.dataset.cascadeLayout = `recent-${leadingColumns}`; };
-    resize(); window.addEventListener('resize', resize);
+    resize(); if (leadingColumns > 0) root.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); window.addEventListener('resize', resize);
     return () => { window.removeEventListener('resize', resize); panel.style.removeProperty('width'); delete panel.dataset.cascadeLayout; };
   }, [leadingColumns]);
   useEffect(() => { let alive = true; setRecent(null); setError(''); void request('shell.getRecent', { projectId, itemId: item.id, limit }).then(data => { if (alive) setRecent(data); }).catch(reason => { if (alive) setError(reason.message); }); return () => { alive = false; }; }, [projectId, item.id, item.path, limit, reload]);

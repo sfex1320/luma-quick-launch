@@ -1,0 +1,24 @@
+.desktop-organizer-slot{flex:0 0 31px}.desktop-organizer{position:relative;display:flex;align-items:center;justify-content:center;width:31px;height:34px;color:var(--ink)}
+.desktop-organizer-main{display:flex;align-items:center;justify-content:center;width:31px;height:34px;border-radius:8px}
+.desktop-organizer button:disabled{opacity:.5;cursor:wait}.desktop-organizer button:hover:not(:disabled){background:#fff8}.desktop-organizer button:focus-visible{outline:2px solid #598669;outline-offset:2px}
+.desktop-organizer-menu,.desktop-organizer-notice{position:fixed;width:min(268px,calc(100vw - 38px));max-height:calc(100vh - 145px);overflow:auto;padding:10px;border-radius:12px;box-shadow:0 12px 30px #243c2625;text-align:left;font-size:12px;z-index:80;line-height:1.6}
+.desktop-organizer-menu button{padding:8px 10px;border-radius:8px;display:block;width:100%;text-align:left}.desktop-organizer-menu p{margin:6px 0;overflow-wrap:anywhere;color:var(--muted)}.desktop-organizer-menu .desktop-organizer-error{color:#9a453d}.desktop-organizer-notice button{margin-left:10px;font-size:11px}.desktop-organizer-menu button:disabled{opacity:.5}.desktop-organizer-menu button:focus-visible{outline:2px solid #598669;outline-offset:2px}
+.dock-tools{flex-basis:202px}
+@media(max-width:420px){.dock-tools{flex-basis:176px;gap:4px;padding-left:8px}.dock-tools .dock-action{flex-basis:27px}}
+
+.desktop-organizer-slot:has(.desktop-undo) { flex-basis: 58px; }
+.desktop-organizer:has(.desktop-undo) { width: 58px; }
+.desktop-organizer .desktop-undo { width: 27px; }
+
+/* A narrow preview still has room for one complete launcher and its scroll arrows. */
+.dock[data-compact-tools] { padding-inline: 8px; gap: 4px; }
+.dock[data-compact-tools] .dock-tools {
+  display: grid; flex: 0 0 88px; height: 100%; padding-left: 6px;
+  grid-template-columns: repeat(3, 25px); grid-template-rows: repeat(2, minmax(0, 26px));
+  gap: 1px 2px; align-content: center; justify-content: center;
+}
+.dock[data-compact-tools] .dock-tools .dock-action,
+.dock[data-compact-tools] .desktop-organizer,
+.dock[data-compact-tools] .desktop-organizer-main { width: 25px; height: 25px; }
+.dock[data-compact-tools] .desktop-organizer-slot:has(.desktop-undo) { grid-column: span 2; }
+.dock[data-compact-tools] .desktop-organizer:has(.desktop-undo) { width: 52px; }

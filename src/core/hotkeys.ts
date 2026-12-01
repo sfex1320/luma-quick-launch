@@ -1,8 +1,8 @@
-import type { Project, ShortcutBinding } from '../contracts';
+import type { ActionDefinition, Project, ShortcutBinding } from '../contracts';
 
 export const validHotkeyCode = (code: string) => /^(Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter)|Space|Enter|Tab|Escape|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Insert|Delete|Backspace|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/.test(code);
 export const contextActions = ['openDirectory', 'newFolder', 'copyAddress', 'runProject'] as const;
-export const hotkeyActions = { dock: '显示主工具条', search: '搜索', settings: '设置', edit: '整理快捷项', project: '进入项目组 / 子菜单', item: '打开软件、文件夹或文件', openDirectory: '打开当前目录', newFolder: '新建文件夹', copyAddress: '复制当前目录地址', runProject: '打开项目软件' } as const;
+export const hotkeyActions = { workflow: '运行动作', dock: '显示主工具条', search: '搜索', settings: '设置', edit: '整理快捷项', project: '进入项目组 / 子菜单', item: '打开软件、文件夹或文件', openDirectory: '打开当前目录', newFolder: '新建文件夹', copyAddress: '复制当前目录地址', runProject: '打开项目软件' } as const;
 type Chord = Pick<ShortcutBinding, 'code' | 'ctrl' | 'shift' | 'alt'>;
 type KeyInput = { code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean; isComposing: boolean };
 export const chordId = (chord: Chord) => `${+chord.ctrl}${+chord.shift}${+chord.alt}:${chord.code === 'NumpadEnter' ? 'Enter' : chord.code}`;
@@ -21,7 +21,8 @@ export function matchPanelShortcut(bindings: ShortcutBinding[], event: KeyInput,
   const chord = bindingFromKey(event);
   if (chord) return bindings.find(binding => binding.scope === 'panel' && chordId(binding) === chordId(chord));
 }
-export function shortcutTargetLabel(binding: ShortcutBinding, projects: Project[]) {
+export function shortcutTargetLabel(binding: ShortcutBinding, projects: Project[], actions: ActionDefinition[] = []) {
+  if(binding.action === 'workflow') return actions.find(a=>a.id===binding.workflowId)?.name ?? '目标已失效';
   if (binding.action !== 'project' && binding.action !== 'item') return hotkeyActions[binding.action];
   const project = projects.find(project => project.id === binding.projectId);
   if (!project) return '目标已失效';

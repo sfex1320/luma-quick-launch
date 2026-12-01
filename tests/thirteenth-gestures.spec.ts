@@ -32,6 +32,7 @@ const project = (page: Page, name: string) => page.getByRole('button', { name: `
 const opens = (page: Page) => page.evaluate(() => (window as any).__calls.filter((c: any) => ['shell.openItem', 'folder.open', 'shell.openRecent'].includes(c.method)));
 
 async function blankPoint(list: Locator) {
+  await list.scrollIntoViewIfNeeded();
   return list.evaluate(node => {
     const r = node.getBoundingClientRect();
     // The grid/list left padding remains blank even while its content scrolls.
@@ -44,6 +45,8 @@ async function blankPoint(list: Locator) {
 
 async function grab(page: Page, list: Locator) {
   await expect(list).toBeVisible();
+  // The panel slides in on its own animation; grab points only exist at rest.
+  await expect.poll(() => list.evaluate(node => { const panel = node.closest('.stack-panel'); return panel ? panel.getAnimations().every(a => a.playState === 'finished') : true; })).toBe(true);
   const before = await list.evaluate(node => node.scrollTop);
   const start = await blankPoint(list);
   await page.mouse.move(start.x, start.y); await page.mouse.down();

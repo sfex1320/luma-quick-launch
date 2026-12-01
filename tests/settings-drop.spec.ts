@@ -23,7 +23,7 @@ async function attachHost(page: Page, initial = initialState) {
     host.chrome.webview = { addEventListener: (_: string, listener: any) => listeners.push(listener), postMessage: send, postMessageWithAdditionalObjects: send };
   }, initial);
   await page.goto('/?mode=native&section=projects');
-  await expect(page.getByRole('heading', { name: '快捷项与堆叠' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '快捷启动', exact: true })).toBeVisible();
 }
 async function drop(page: Page, target: Locator, names: string[]) {
   const data = await page.evaluateHandle(names => { const data = new DataTransfer(); names.forEach(name => data.items.add(new File([''], name))); return data; }, names);
@@ -36,7 +36,7 @@ test('management blank and project card drops save once without launching', asyn
   await drop(page, page.locator('.cp-content'), ['独立目录']);
   await expect.poll(() => page.evaluate(() => (window as any).__hostState.projects.some((p: any) => p.name === '独立目录'))).toBe(true);
   const originalCount = initialState.projects[0].items.length;
-  await drop(page, page.locator('.project-card').filter({ has: page.getByRole('button', { name: '修改 品牌设计', exact: true }) }), ['目录一', '目录二', '目录三', '目录四', '目录五']);
+  await drop(page, page.locator('.project-card').filter({ has: page.getByRole('button', { name: '品牌设计', exact: true }) }), ['目录一', '目录二', '目录三', '目录四', '目录五']);
   await expect.poll(() => page.evaluate(() => (window as any).__hostState.projects[0].items.length)).toBe(originalCount + 5);
   const calls = await page.evaluate(() => (window as any).__calls);
   expect(calls.filter((c: any) => c.method === 'shell.resolveDrop')).toHaveLength(2);
@@ -71,14 +71,14 @@ test('closing a draft during resolve does not create or modify a project', async
 test('browser preview explains desktop requirement and blocks file navigation', async ({ page }) => {
   await page.goto('/?section=projects');
   await drop(page, page.locator('.cp-content'), ['目录']);
-  await expect(page.getByRole('status')).toContainText('桌面程序');
+  await expect(page.getByRole('alert')).toContainText('桌面程序');
   await expect(page).toHaveURL(/section=projects/);
 });
 test('editor append preserves saved IDs and rejects overflow without losing any entry', async ({ page }) => {
   const initial = structuredClone(initialState);
   initial.projects[0].items = Array.from({ length: 199 }, (_, n) => ({ id: `item-${n}`, name: `entry-${n}`, path: `C:\\entry-${n}`, kind: 'folder' }));
   await attachHost(page, initial);
-  await page.getByRole('button', { name: '修改 品牌设计', exact: true }).click();
+  await page.getByRole('button', { name: '品牌设计', exact: true }).click();
   await drop(page, page.locator('dialog form'), ['过量一', '过量二']);
   await expect(page.getByRole('alert')).toContainText('本次未添加');
   await expect(page.getByLabel('入口 199 名称', { exact: true })).toHaveValue('entry-198');
@@ -91,6 +91,7 @@ test('editor append preserves saved IDs and rejects overflow without losing any 
 });
 test('project drag handle reorders without file import and arrow buttons remain usable', async ({ page }) => {
   await attachHost(page);
+  await page.getByRole('button', { name: '管理快捷项', exact: true }).click();
   const first = initialState.projects[0], second = initialState.projects[1];
   const target = page.locator('.project-card').filter({ has: page.getByRole('button', { name: `修改 ${second.name}`, exact: true }) });
   await page.getByRole('button', { name: `拖动排序 ${first.name}`, exact: true }).dragTo(target, { targetPosition: { x: 150, y: (await target.boundingBox())!.height - 3 } });

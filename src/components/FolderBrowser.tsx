@@ -8,13 +8,14 @@ import { SplitFolderTile } from './SplitFolderTile';
 import { clearFolderThumbnails } from './folder-thumbnail-cache';
 import './folder-browser.css';
 import { useMenuPan } from './useMenuPan';
+import { displayEntryName } from '../core/displayName';
 import { DirectoryActionButtons, DirectoryActions, useDirectoryActions } from './DirectoryActions';
 
 export type FolderHeaderControls = { name: string; loading: boolean; disabled: boolean; refresh: () => void; back?: () => void };
 interface Props {
   projectId: string; item: LaunchItem; color: Color; highlight: string | null;
   filter: string;
-  editing?: boolean; actionBadges?: Map<string, string>;
+  editing?: boolean; actionBadges?: Map<string, string>; view?: 'grid' | 'compact' | 'list';
   onOpen: (entryId: string) => void; onBackToGroup?: () => void; onNavigate?: () => void; leadingColumns?: number;
   onRunTest: (taskId: string) => void; runningTest: boolean;
   onHeaderChange?: (controls: FolderHeaderControls | null) => void;
@@ -79,7 +80,7 @@ export function FolderBrowser(props: Props) {
     const host = root.current?.closest<HTMLElement>('.stack-panel'); if (!host) return;
     const resize = () => { host.style.width = `${Math.min(innerWidth - 32, levels.length * 414 + (props.leadingColumns ?? 0) * 402 + 14)}px`; host.dataset.cascadeLayout = String(levels.length); if (root.current) root.current.style.width = `${levels.length * (Math.min(402, innerWidth - 58) + 12) - 12}px`; };
     resize(); window.addEventListener('resize', resize);
-    if (levels.length > 1) root.current?.lastElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    if (levels.length > 1 || (props.leadingColumns ?? 0) > 0) root.current?.lastElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     return () => { window.removeEventListener('resize', resize); host.style.removeProperty('width'); delete host.dataset.cascadeLayout; };
   }, [levels.length, props.leadingColumns]);
   return <><div ref={root} className="folder-cascade" aria-label="逐级目录">
@@ -91,7 +92,7 @@ export function FolderBrowser(props: Props) {
   </div>{limit && <p className="directory-limit" role="status">{limit}</p>}</>;
 }
 
-function FolderPane({ projectId, item, color, highlight, filter, editing = false, actionBadges, onOpen, onRunTest, runningTest, level, index, trail, isCurrent, onListing, onLoadError, onEnter, onBack, actions, onHeaderChange, renderEntryAccessory, initialTrail: _trail, onTrailChange: _trailChange, onBackToGroup: _back, onNavigate: _navigate, leadingColumns: _leading, ...gesture }: Props & { level: Level; index: number; trail: string[]; isCurrent: boolean; onListing: (listing: FolderListing | null) => void; onLoadError: () => void; onEnter: (id: string, name: string) => void; onBack?: () => void; actions: ReturnType<typeof useDirectoryActions> }) {
+function FolderPane({ projectId, item, color, highlight, filter, editing = false, actionBadges, view = 'grid', onOpen, onRunTest, runningTest, level, index, trail, isCurrent, onListing, onLoadError, onEnter, onBack, actions, onHeaderChange, renderEntryAccessory, initialTrail: _trail, onTrailChange: _trailChange, onBackToGroup: _back, onNavigate: _navigate, leadingColumns: _leading, ...gesture }: Props & { level: Level; index: number; trail: string[]; isCurrent: boolean; onListing: (listing: FolderListing | null) => void; onLoadError: () => void; onEnter: (id: string, name: string) => void; onBack?: () => void; actions: ReturnType<typeof useDirectoryActions> }) {
   const [listing, setListing] = useState<FolderListing | null>(null);
   const [error, setError] = useState(''), [loading, setLoading] = useState(true), [reload, setReload] = useState(0);
   const [testTask, setTestTask] = useState<ProjectTestTask | null>(null), [testError, setTestError] = useState('');
@@ -128,13 +129,13 @@ function FolderPane({ projectId, item, color, highlight, filter, editing = false
     {loading && <p className="folder-browser-message folder-loading" role="status">正在读取目录…</p>}
     {error && <div className="folder-browser-message" role="alert"><p>{error}</p><button className="text-button" onClick={() => setReload(n => n + 1)}>重新读取</button></div>}
     {listing && <>
-      <div className="stack-items directory-items launch-grid" aria-label={`${listing.name} 目录内容`} {...pan}>
+      <div className={`stack-items directory-items launch-grid${view === 'grid' ? '' : ` view-${view}`}`} aria-label={`${listing.name} 目录内容`} {...pan}>
         {visibleEntries.map(entry => {
           const button = <button data-item-id={entry.id} data-project-id={projectId} data-folder-item-id={item.id} className={`stack-item ${highlight === entry.id ? 'selected' : ''}`} title={entry.name}
             {...gesture} onLostPointerCapture={gesture.onPointerCancel} onClick={event => { if (event.detail === 0) onOpen(entry.id); }}>
-            <FolderEntryIcon projectId={projectId} itemId={item.id} entry={entry} color={color}/><span><strong>{entry.name}</strong><small>{entry.kind === 'folder' ? '文件夹' : entry.kind === 'app' ? '软件 / 快捷方式' : '文件'}</small></span>
+            <FolderEntryIcon projectId={projectId} itemId={item.id} entry={entry} color={color} size={view === 'list' ? 20 : view === 'compact' ? 28 : 38}/><span><strong>{displayEntryName(entry.name, entry.kind)}</strong><small>{entry.kind === 'folder' ? '文件夹' : entry.kind === 'app' ? '软件 / 快捷方式' : '文件'}</small></span>
           </button>;
-          return <div className="directory-row" key={entry.id} data-transfer-project={entry.kind === 'folder' ? projectId : undefined} data-transfer-item={entry.kind === 'folder' ? item.id : undefined} data-transfer-folder={entry.kind === 'folder' ? entry.id : undefined} data-transfer-name={entry.name} draggable={!actions.running} onPointerDownCapture={event => actions.trackPress(event, entry)} onDragStart={event => actions.dragStart(event, entry)} onDragEnd={actions.dragEnd}
+          return <div className="directory-row" key={entry.id} data-transfer-project={entry.kind === 'folder' ? projectId : undefined} data-transfer-item={entry.kind === 'folder' ? item.id : undefined} data-transfer-folder={entry.kind === 'folder' ? entry.id : undefined} data-transfer-name={entry.name} draggable={!actions.running} onPointerDownCapture={event => actions.trackPress(event, entry)} onDragStartCapture={actions.preventLongDrag} onDragStart={event => actions.dragStart(event, entry)} onDragEnd={actions.dragEnd}
             onContextMenu={event => actions.openContext(event, listing, entry, entry.kind === 'folder' ? () => onEnter(entry.id, entry.name) : undefined)}>{entry.kind === 'folder' ? <SplitFolderTile name={entry.name} projectId={projectId} entryId={entry.id} folderItemId={item.id} onOpen={() => onOpen(entry.id)} onEnter={() => onEnter(entry.id, entry.name)} gesture={gesture}>{button}</SplitFolderTile> : button}{renderEntryAccessory?.(entry, listing, trail)}</div>;
         })}
         {!listing.entries.length && <p className="folder-browser-message">此目录为空</p>}

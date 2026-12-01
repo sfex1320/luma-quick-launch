@@ -1,15 +1,28 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { request } from '../bridge';
+import type { PasteTarget } from './fileClipboard';
 import type { Project } from '../contracts';
-import { FILE_ENTRY_MIME, SAVED_ENTRY_MIME, readTransferSource, transferLabel, transferOperation, type InternalSource, type TransferOperation } from '../core/fileTransfer';
+import { FILE_ENTRY_MIME, SAVED_ENTRY_MIME, hasTransferModifier, readTransferSource, transferLabel, transferOperation, type InternalSource, type TransferOperation } from '../core/fileTransfer';
 import './file-transfer.css';
 
 type Target = { projectId: string; itemId: string; folderId?: string; name: string };
-type Pending = { files?: File[]; source?: InternalSource; operation: TransferOperation; targets: Target[]; target: string; names: string };
+type Pending = { clipboardToken?: string; files?: File[]; source?: InternalSource; operation: TransferOperation; targets: Target[]; target: string; names: string };
 
 export function useFileTransfer(projects: Project[], cancelGesture: () => void) {
   const [pending, setPending] = useState<Pending | null>(null), [running, setRunning] = useState(false), [notice, setNotice] = useState('');
   const active = useRef(false);
+  useEffect(() => {
+    const paste = (event: Event) => {
+      if (active.current || pending) return;
+      const target = (event as CustomEvent<PasteTarget>).detail;
+      if (!target?.projectId || !target.itemId) return;
+      cancelGesture(); setNotice(''); active.current = true; setRunning(true);
+      void request('clipboard.prepare', {}).then(data => setPending({ clipboardToken: data.token, operation: data.operation, targets: [target], target: '0', names: data.names.join('、') }))
+        .catch(e => setNotice(e.message)).finally(() => { active.current = false; setRunning(false); });
+    };
+    window.addEventListener('luma:paste-files', paste);
+    return () => window.removeEventListener('luma:paste-files', paste);
+  }, [pending, cancelGesture]);
   const collect = (element: Element | null): Target[] => {
     const hit = element?.closest<HTMLElement>('[data-transfer-project]');
     if (hit) {
@@ -20,8 +33,10 @@ export function useFileTransfer(projects: Project[], cancelGesture: () => void) 
     const chosen = projectId ? projects.filter(project => project.id === projectId) : projects;
     return chosen.flatMap(project => project.items.filter(item => item.kind === 'folder').map(item => ({ projectId: project.id, itemId: item.id, name: `${project.name} · ${item.name}` })));
   };
-  const queue = (files: File[] | undefined, source: InternalSource | undefined, target: Element | null, keys: { altKey: boolean; shiftKey: boolean }) => {
+  const queue = (files: File[] | undefined, source: InternalSource | undefined, target: Element | null, keys: { altKey: boolean; shiftKey: boolean; ctrlKey?: boolean }) => {
     if (active.current || pending) return;
+    // Disk operations are modifier-gated; bare drops are routed to reference imports by the caller.
+    if (!hasTransferModifier(keys)) return;
     cancelGesture(); setNotice('');
     if (source) {
       const entry = target?.closest('.directory-row')?.querySelector<HTMLElement>('[data-item-id]') ?? target?.closest<HTMLElement>('[data-item-id]');
@@ -40,12 +55,12 @@ export function useFileTransfer(projects: Project[], cancelGesture: () => void) 
     active.current = true; setRunning(true); setNotice('');
     try {
       const folderId = target.folderId ?? (await request('folder.list', { projectId: target.projectId, itemId: target.itemId })).folderId;
-      const result = await request('folder.transfer', { operation: pending.operation, targetProject: target.projectId, targetItem: target.itemId, targetFolderId: folderId,
+      const result = pending.clipboardToken ? await request('folder.paste', { token: pending.clipboardToken, targetProject: target.projectId, targetItem: target.itemId, targetFolderId: folderId }) : await request('folder.transfer', { operation: pending.operation, targetProject: target.projectId, targetItem: target.itemId, targetFolderId: folderId,
         ...(pending.source ? { sourceProject: pending.source.projectId, sourceItem: pending.source.itemId, ...(pending.source.entryId ? { sourceEntryId: pending.source.entryId } : {}) } : {}) }, pending.files);
       setNotice(result.completed ? `已${transferLabel[pending.operation]} ${result.changedCount} 项` : `已处理 ${result.changedCount} 项；${result.message ?? '其余未完成，请检查目录。'}`);
       setPending(null);
       if (result.changedCount > 0) window.dispatchEvent(new Event('luma:files-transferred'));
-    } catch (error) { setNotice((error as Error).message); }
+    } catch (error) { if (pending.clipboardToken) setPending(null); setNotice((error as Error).message); }
     finally { active.current = false; setRunning(false); }
   };
   return {

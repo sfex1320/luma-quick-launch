@@ -36,21 +36,34 @@ public partial class App : Application, IWindowHost
     private volatile bool _exiting;
     private SearchWindow? _search;
     private readonly ManualResetEvent _stopListener = new(false);
-    private bool _pendingDockShow;
+    private IntPtr? _pendingDockMonitor;
+    private readonly List<string> _pendingPages = new(2);
+    private bool _preparingEnvironment, _prepareDock;
+    private DockMemoryPressure? _dockMemory;
     private Thread? _activateListener;
 
     private MonitorService? _monitors;
     private StateStore? _store;
     private LaunchService? _launcher;
+    private ActionRunner? _actions;
+    private ActionOperations? _actionOperations;
     private BridgeRouter? _router;
+    private HistoryWatchService? _history;
     private BackdropService? _backdrop;
     private EdgeActivation? _edge;
+    private double _lastHotspotWidth;
+    private ActionDragLease? _actionDrag;
+    private ActionDropWindow? _actionDropWindow;
+    private Rect? _actionZonePhysical;
+    private long _actionZoneVisibilityId;
     private DockWindow? _dock;
     private SettingsWindow? _settings;
     private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon? _tray;
     private CoreWebView2Environment? _environment;
     private string[] _args = Array.Empty<string>();
     private readonly HostLifecycleDiagnostics _lifecycle = new(Log.Info, Log.Error);
+    private Luma.Host.Desktop.DesktopOrganizerService? _desktopOrganizer;
+    private bool _desktopShutdownRequested;
 
     public App()
     {
@@ -64,9 +77,19 @@ public partial class App : Application, IWindowHost
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _lifecycle.ProcessExiting(Environment.ExitCode);
     }
 
-    internal void RequestShutdown(string reason, int exitCode = 0)
+    internal async void RequestShutdown(string reason, int exitCode = 0)
     {
         _lifecycle.RequestExit(reason);
+        _dockMemory?.Cancel();
+        if (_desktopOrganizer is not null)
+        {
+            if (_desktopShutdownRequested) return;
+            _desktopShutdownRequested = true;
+            // Keep the dispatcher and clients alive while accepted native writes verify and release COM.
+            await _desktopOrganizer.ShutdownAsync();
+            if (_router is not null) await _router.DrainDesktopResponsesAsync();
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        }
         Shutdown(exitCode);
     }
 
@@ -130,26 +153,56 @@ public partial class App : Application, IWindowHost
             MessageBox.Show(loadResult.Message, "Luma 配置", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
-        _launcher = new LaunchService(_store);
+        RealShellExecutor.Shared.PreferencesProvider = () => _store.Current.Preferences;
+        _launcher = new LaunchService(_store, relocation: new RelocationService());
+        _launcher.StateRepaired += state => _router?.BroadcastStateChanged(state);
+        _history = new HistoryWatchService(Path.Combine(DataDirectory, HistoryWatchService.HistoryFileName), store: _store);
+        ReconcileHistorySources(_store.Current);
         _backdrop = new BackdropService();
         // 便携更新：替换脚本启动后由桥接在应答发出后触发优雅退出（UpdateService 不依赖 Application.Current）。
         _router = new BridgeRouter(_store, _launcher, new FileDialogFolderPicker(), this, new DispatcherSyncContext(Dispatcher),
-            updater: new UpdateService(() => Dispatcher.BeginInvoke(() => RequestShutdown("update-apply"))));
-
+            updater: new UpdateService(() => Dispatcher.BeginInvoke(() => RequestShutdown("update-apply"))),
+            history: _history);
+        _desktopOrganizer = new Luma.Host.Desktop.DesktopOrganizerService(DataDirectory);
+        _router.DesktopOrganizer = _desktopOrganizer;
+        _actionOperations=new ActionOperations(()=>_store.Current,_launcher);
+        _actions=new ActionRunner(()=>_store.Current,_actionOperations);
+        _actionDrag=new ActionDragLease(_store,state=>_router.BroadcastStateChanged(state));
+        _router.Actions=_actions;
+        _router.ActionCapabilities=_actionOperations.CapabilitiesAsync;
+        _actions.Changed+=_router.BroadcastActionChanged;
+        _actions.Changed += run =>
+        {
+            if (run.Status != "running")
+                Dispatcher.InvokeAsync(() => _dockMemory?.WorkFinished());
+        };
         _monitors.DisplaysChanged += OnDisplaysChanged;
         _store.StateChanged += state =>
         {
+            // Stop records before app.saveState returns, including watcher callbacks already queued.
+            _history?.SetEnabled(state.Preferences.HistoryEnabled ?? true);
             // 外观变化（宽度/材质/自动隐藏）影响热区、backdrop 与收起行为，在 UI 线程应用；面板布局由前端 sync 驱动。
             Dispatcher.BeginInvoke(() =>
             {
                 _shortcuts?.Reconcile(); // Resolve latest saved state inside the dispatcher; never capture an obsolete save.
-                _edge?.RelocateHotspot();
+                ReconcileHistorySources(_store.Current);
+                _edge?.ApplyPreferences(_store.Current.Preferences);
+                var width=_store.Current.Preferences.Width;
+                if(_lastHotspotWidth!=width){_lastHotspotWidth=width;_edge?.RelocateHotspot();}
                 _dock?.SetMaterial(state.Preferences.Material);
                 if (_edge is not null) _edge.AutoCollapseEnabled = state.Preferences.AutoHide;
             });
         };
 
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(async () => await InitializeAsync()));
+        InitializeEntryPoints();
+        if (_args.Contains("--settings")) ((IWindowHost)this).OpenSettings("projects");
+        if (_args.Contains("--search")) OpenSearch();
+        if (_args.Contains("--show-dock")) _edge!.TriggerFromTray("startup-show");
+        else if (!_args.Contains("--settings") && !_args.Contains("--search"))
+        {
+            if (_args.Contains("--startup")) PrewarmAtIdle();
+            else WarmDock();
+        }
     }
 
     private static bool EnsureRuntimePrerequisites()
@@ -220,22 +273,73 @@ public partial class App : Application, IWindowHost
         return false;
     }
 
-    private async Task InitializeAsync()
+    private void PrewarmAtIdle()
     {
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_dock is null && !_prepareDock && !_exiting && !_desktopShutdownRequested)
+                _dockMemory?.PrewarmWhenAvailable(WarmDock);
+            // A warm dock takes ownership of the shared environment immediately.
+            // Under memory pressure the prewarm is deferred and nothing needs to retain it.
+            ForgetUnusedEnvironment();
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    private void AuxiliaryPageClosed()
+    {
+        if (_dock is null && _settings is null && _search is null)
+            PrewarmAtIdle();
+    }
+
+    private void WarmDock()
+    {
+        if (_exiting || _desktopShutdownRequested || _dock is not null) return;
+        _dockMemory?.Cancel();
+        _prepareDock = true;
+        if (_environment is null) { PrepareEnvironment(); return; }
+        CreateDock();
+    }
+
+    private void QueuePage(string section)
+    {
+        // Settings is one window regardless of section. Preserve the focus order of the
+        // last settings and search requests made while the shared environment initializes.
+        _pendingPages.RemoveAll(page => (page == "search") == (section == "search"));
+        _pendingPages.Add(section);
+        PrepareEnvironment();
+    }
+
+    private async void PrepareEnvironment()
+    {
+        if (_preparingEnvironment || _exiting || _desktopShutdownRequested) return;
+        _preparingEnvironment = true;
         try
         {
             var userData = Path.Combine(DataDirectory, "WebView2");
             _environment = await CoreWebView2Environment.CreateAsync(null, userData, new CoreWebView2EnvironmentOptions());
+            if (_exiting || _desktopShutdownRequested) return;
             Log.Info("WebView2 运行环境就绪（共享 userDataFolder）");
         }
         catch (Exception ex)
         {
+            if (_exiting || _desktopShutdownRequested) return;
             Log.Error($"WebView2 环境创建失败: {ex.Message}");
             MessageBox.Show($"WebView2 运行时不可用：{ex.Message}", "Luma", MessageBoxButton.OK, MessageBoxImage.Error);
             RequestShutdown("webview-environment-failed", 1);
             return;
         }
 
+        finally { _preparingEnvironment = false; }
+        if (_prepareDock) CreateDock();
+        foreach (var section in _pendingPages.ToArray())
+            ((IWindowHost)this).OpenSettings(section);
+        _pendingPages.Clear();
+    }
+
+    private void CreateDock()
+    {
+        _prepareDock = false;
+        if (_dock is not null || _environment is null) return;
         var primary = _monitors!.Primary;
         var dockHeight = Math.Min(640.0, primary.WorkArea.Height);
         _dock = new DockWindow(_router!, _backdrop!, _environment, primary.WorkArea.Width, dockHeight);
@@ -248,52 +352,96 @@ public partial class App : Application, IWindowHost
         };
         _dock.LayoutReady += () =>
         {
-            if (_pendingDockShow || _args.Contains("--show-dock")) { _pendingDockShow = false; _edge?.TriggerFromTray("layout-ready"); }
+            if (_pendingDockMonitor is { } monitor)
+            {
+                _pendingDockMonitor = null;
+                _edge?.TriggerOnMonitor(monitor);
+                if (_edge?.DockVisible != true)
+                {
+                    _shortcutActivation.Clear();
+                    _dock?.HideDock();
+                }
+            }
         };
         _dock.SetRadiusProvider(() => _store!.Current.Preferences.Radius);
+        _dock.Deactivated += (_, _) => _shortcuts?.Detach("dock");
+        _dock.WorkFinished += () => _dockMemory?.WorkFinished();
         _dock.PixelScaleChanged += () => _edge?.RelocateHotspot();
         _dock.RelocatePhysical(primary.PhysicalWorkArea, primary.DpiScale);
         // 创建即预显示：窗口命中区域为空（视觉不可见、不接收输入），但 WebView2 得以完成初始化并预加载前端，
         // 首次唤出无白屏等待。visibility 事件仍只由热区/托盘唤出时发送。
         _dock.PreInitialize();
         _dock.SetMaterial(_store!.Current.Preferences.Material);
+    }
 
+    private void InitializeEntryPoints()
+    {
         _dockCloseTimer.Tick += (_, _) =>
         {
             if (_dockVisibility.CloseExpired(Environment.TickCount64))
             {
                 _dockCloseTimer.Stop();
-                if (EdgeActivation.InputKeepsDockOpen(closing: true, _dock.IsInteracting, EdgeActivation.HasPressedInput())) _edge?.CancelClose();
+                if (DockClosingInteraction()) _edge?.CancelClose();
                 // Fullscreen avoidance may refuse reversal. Never leave a Closing
                 // dock stranded after stopping its only fallback timer.
                 if (_dockVisibility.Phase == DockVisibilityPhase.Closing)
                 { Log.Warn("浮岛退出确认超时，执行有界隐藏兜底"); CompleteDockHide(); }
             }
         };
-        _edge = new EdgeActivation(() => _dock.WindowHandle, HotspotLayout,
-            () => _dock.IsInteracting, _dock.ContainsPhysicalPoint);
-        _edge.AutoCollapseEnabled = _store.Current.Preferences.AutoHide;
+        _edge = new EdgeActivation(() => _dock?.WindowHandle ?? IntPtr.Zero, HotspotLayout,
+            () => _dock?.IsInteracting == true || _actionDrag?.Active == true,
+            (x, y) => _dock?.ContainsPhysicalPoint(x, y) == true, DockOutsideClickProtected);
+        _edge.Approached += () => { _dockMemory?.Approach(); WarmDock(); };
+        _edge.ActionReference=data=>_actionDrag?.Accepts(OleActionReference.Read(data))==true;
+        _edge.AutoCollapseEnabled = _store!.Current.Preferences.AutoHide;
+        _edge.ApplyPreferences(_store.Current.Preferences);
         _edge.ShowDockRequested += OnShowDock;
         _edge.HideDockRequested += OnHideDock;
+        _edge.FullscreenChanged+=blocked=>{if(blocked&&_edge.ActiveMonitorBlocked)_actionDropWindow?.Hide();};
+        _lastHotspotWidth=_store.Current.Preferences.Width;
         _edge.Start();
-
         CreateTray();
         RegisterSearchHotkey();
+        _dockMemory = new DockMemoryPressure(
+            action => Dispatcher.InvokeAsync(action, System.Windows.Threading.DispatcherPriority.Background),
+            () => _exiting || _desktopShutdownRequested || _dockVisibility.Phase != DockVisibilityPhase.Hidden ||
+                _pendingDockMonitor.HasValue || _dock is null || _dock.HasPendingWork ||
+                _actionDrag?.Active == true || _actions?.Latest?.Status == "running",
+            () =>
+            {
+                var unused = _dock!;
+                _dock = null;
+                unused.Close();
+                ForgetUnusedEnvironment();
+                Log.Info("Windows 报告系统内存不足，已释放长期闲置的浮岛");
+                PrewarmAtIdle();
+            });
         Log.Info("内核初始化完成：浮岛隐藏待唤出，热区已启动");
 
-        // 验收辅助参数：--settings 直接打开管理窗；--show-dock 直接唤出浮岛。
-        if (_args.Contains("--settings")) ((IWindowHost)this).OpenSettings("projects");
-        if (_args.Contains("--search")) OpenSearch();
+    }
+
+    private void ForgetUnusedEnvironment()
+    {
+        if (_dock is null && _settings is null && _search is null && !_preparingEnvironment)
+            _environment = null;
     }
 
     private void OnShowDock(EdgeActivation.HotspotLayout layout)
     {
-        Log.Info($"原生唤出 phase={_dockVisibility.Phase} synced={_dock?.HasSynced} monitor=0x{layout.Monitor:X}");
+        _dockMemory?.Cancel();
+        _actionDropWindow?.Hide();
+        if (Log.Detailed) Log.Info($"原生唤出 phase={_dockVisibility.Phase} synced={_dock?.HasSynced} monitor=0x{layout.Monitor:X}");
         _dock?.ResumeForActivation();
-        if (_dock?.HasSynced != true) { _pendingDockShow = true; _edge?.NotifyDockHidden(); return; }
+        if (_dock?.HasSynced != true)
+        {
+            _pendingDockMonitor = layout.Monitor;
+            _edge?.NotifyDockHidden();
+            WarmDock();
+            return;
+        }
         _dockCloseTimer.Stop();
         _dockVisibility.RequestShow();
-        Log.Info("原生浮岛进入 AwaitingExpanded");
+        if (Log.Detailed) Log.Info("原生浮岛进入 AwaitingExpanded");
         _dock.RelocatePhysical(layout.WorkArea, layout.Scale);
         // Keep the native region empty while waiting for a fresh expanded layout.
         _dock.PreInitialize();
@@ -314,7 +462,8 @@ public partial class App : Application, IWindowHost
 
     private void OnHideDock()
     {
-        Log.Info($"原生浮岛请求退出 previous={_dockVisibility.Phase}");
+        _actionDropWindow?.Hide();
+        if (Log.Detailed) Log.Info($"原生浮岛请求退出 previous={_dockVisibility.Phase}");
         if (!_dockVisibility.RequestHide(Environment.TickCount64)) return;
         _router!.BroadcastVisibility(false, _dockVisibility.VisibilityId);
         _dockCloseTimer.Stop();
@@ -323,6 +472,7 @@ public partial class App : Application, IWindowHost
 
     private void CompleteDockHide()
     {
+        _actionDropWindow?.Hide();
         _shortcutActivation.Clear();
         _dockCloseTimer.Stop();
         _dockVisibility.Hide();
@@ -375,13 +525,22 @@ public partial class App : Application, IWindowHost
     #region IWindowHost
 
     void IWindowHost.SyncDock(bool expanded, Rect[] rects, bool interacting, long? visibilityId)
+        => SyncDockWithProtection(expanded, rects, interacting, visibilityId, false, null);
+    void IWindowHost.SyncDockWithProtection(bool expanded, Rect[] rects, bool interacting, long? visibilityId, bool outsideClickProtected, double? surfaceHeight)
+        => SyncDockWithProtection(expanded, rects, interacting, visibilityId, outsideClickProtected, surfaceHeight);
+    private bool DockOutsideClickProtected() => _dock?.OutsideClickProtected == true || _actionDrag?.Active == true ||
+        System.Windows.Interop.ComponentDispatcher.IsThreadModal || (_dock is { } dock && dock.WindowHandle != IntPtr.Zero && !IsWindowEnabledForCollapse(dock.WindowHandle));
+    private bool DockClosingInteraction() => _edge?.OutsideClickClosing == true ? DockOutsideClickProtected() : _dock?.IsInteracting == true;
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "IsWindowEnabled")]
+    private static extern bool IsWindowEnabledForCollapse(IntPtr window);
+    private void SyncDockWithProtection(bool expanded, Rect[] rects, bool interacting, long? visibilityId, bool outsideClickProtected, double? surfaceHeight)
     {
         if (_dock is null) return;
         // This gate must precede region changes, interacting and all handshake state.
         // Old expanded+collapsed pairs can otherwise confirm and hide a newer reveal.
         if (!_dockVisibility.AcceptsSync(visibilityId))
         {
-            Log.Info($"忽略过期布局 visibilityId={visibilityId} current={_dockVisibility.VisibilityId}");
+            if (Log.Detailed) Log.Info($"忽略过期布局 visibilityId={visibilityId} current={_dockVisibility.VisibilityId}");
             return;
         }
         // sync 只更新命中区域与材质裁剪；窗口可见性仅由热区/托盘唤出（EdgeActivation）控制，
@@ -390,16 +549,18 @@ public partial class App : Application, IWindowHost
         // They can update preload layout but cannot cancel AwaitingExpanded.
         // ApplySync may synchronously raise LayoutReady and request a reveal.
         // Its initial frame must not acknowledge the request it just caused.
-        Log.Info($"原生布局握手 phase={_dockVisibility.Phase} expanded={expanded}");
+        if (Log.Detailed) Log.Info($"原生布局握手 phase={_dockVisibility.Phase} expanded={expanded}");
         var wasAwaiting = _dockVisibility.Phase == DockVisibilityPhase.AwaitingExpanded;
         if (wasAwaiting && !expanded) return;
+        _dock.SetSurfaceHeight(surfaceHeight);
         // A frontend close has no preceding native Closing phase. Arm before clearing
         // the hit region: Hide/SetWindowRgn can synthesize a hotspot enter under a still cursor.
         // Native auto-hide uses Closing and must preserve its normal hover behavior.
         if (!expanded && _dockVisibility.Phase == DockVisibilityPhase.Visible)
             _edge?.SuppressHoverAfterFrontendCollapse();
-        _dock.ApplySync(expanded, rects, interacting);
-        if (expanded && interacting && _dockVisibility.Phase == DockVisibilityPhase.Closing)
+        if(!expanded)_actionDropWindow?.Hide();
+        _dock.ApplySync(expanded, rects, interacting, outsideClickProtected);
+        if (expanded && DockClosingInteraction() && _dockVisibility.Phase == DockVisibilityPhase.Closing)
         {
             _edge?.CancelClose();
             return;
@@ -414,10 +575,16 @@ public partial class App : Application, IWindowHost
         else if (_dockVisibility.ShouldHide(expanded, visibilityId)) CompleteDockHide();
     }
 
+    void IWindowHost.SetDockIdleRelease(bool eligible, long? visibilityId)
+    {
+        if (!_dockVisibility.AcceptsSync(visibilityId)) return;
+        _dockMemory?.SetEligible(eligible && _dockVisibility.Phase == DockVisibilityPhase.Hidden && !_pendingDockMonitor.HasValue);
+    }
+
     void IWindowHost.OpenSettings(string section)
     {
         if (section == "search") { OpenSearch(); return; }
-        if (_environment is null) return;
+        if (_environment is null) { QueuePage(section); return; }
         if (_settings is { } existing)
         {
             if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
@@ -427,10 +594,30 @@ public partial class App : Application, IWindowHost
         }
         _settings = new SettingsWindow(_router!, _environment, _store!, section, () => _edge?.TriggerFromTray("settings-preview"));
         _settings.Deactivated += (_, _) => _shortcuts?.Detach("settings");
-        _settings.Closed += (_, _) => _settings = null;
+        _settings.Closed += (_, _) => { _settings = null; AuxiliaryPageClosed(); };
         _settings.Show();
         _settings.Activate();
         Log.Info($"打开管理窗 section={section}");
+    }
+
+    ActionDropResult IWindowHost.BeginActionDrag(string id,Func<bool> sourceAlive)
+    {
+        if(_actionDrag is null||_settings is null||!sourceAlive()||Win32.GetForegroundWindow()!=_settings.WindowHandle||(Win32.GetAsyncKeyState(1)&0x8000)==0)throw new InvalidOperationException("请按住已保存动作的拖动手柄开始拖放");
+        var token=_actionDrag.Begin(id,sourceAlive);
+        try{_router!.BroadcastActionDrag(true,_actionDrag.SavedName);OleActionReference.Run(OleActionReference.Create(token),()=>_actionDrag.Accepts(token));return _actionDrag.Result;}
+        finally{_actionDrag.End();_actionDropWindow?.Hide();_router!.BroadcastActionDrag(false);_dockMemory?.WorkFinished();}
+    }
+    void IWindowHost.SyncActionDropZone(Rect? rect,long? visibilityId)
+    {
+        if(!_dockVisibility.AcceptsSync(visibilityId))return;
+        if(rect is null||_actionDrag?.Active!=true||_dock is null||_edge?.DockVisible!=true||_edge.Paused||_edge.ActiveMonitorBlocked){_actionDropWindow?.Hide();return;}
+        var zone=rect.Value;var scale=_dock.CssPixelScale;
+        if(!Win32.GetWindowRect(_dock.WindowHandle,out var bounds)||zone.Right*scale>bounds.Right-bounds.Left||zone.Bottom*scale>bounds.Bottom-bounds.Top||!_dock.CurrentRects.Any(r=>r.Contains(zone))){_actionDropWindow?.Hide();return;}
+        _actionZoneVisibilityId=_dockVisibility.VisibilityId;
+        _actionZonePhysical=new Rect(bounds.Left+zone.X*scale,bounds.Top+zone.Y*scale,zone.Width*scale,zone.Height*scale);
+        _actionDropWindow??=new ActionDropWindow(_actionDrag,point=>_actionDropWindow?.IsVisible==true&&_dockVisibility.Phase==DockVisibilityPhase.Visible&&_dockVisibility.VisibilityId==_actionZoneVisibilityId&&_edge?.DockVisible==true&&!_edge.Paused&&!_edge.ActiveMonitorBlocked&&_actionZonePhysical?.Contains(point.X,point.Y)==true);
+        _actionDropWindow.SetSavedName(_actionDrag.SavedName??"动作");
+        _actionDropWindow.Position(_actionZonePhysical.Value);
     }
 
     void IWindowHost.ShowDock() => _edge?.TriggerFromTray("bridge-show");
@@ -442,15 +629,27 @@ public partial class App : Application, IWindowHost
         _ => false,
     };
 
+    bool IWindowHost.SearchWindowAction(string action)
+    {
+        if (_search is null) return false;
+        switch (action)
+        {
+            case "drag": _search.BeginDragMove(); return true;
+            case "minimize": _search.Minimize(); return true;
+            case "maximize": _search.ToggleMaximize(); return true;
+            default: return false;
+        }
+    }
+
     #endregion
 
     private void OpenSearch()
     {
-        if (_environment is null) return;
+        if (_environment is null) { QueuePage("search"); return; }
         if (_search is null)
         {
             _search = new SearchWindow(_router!, _environment, _store!);
-            _search.Closed += (_, _) => _search = null;
+            _search.Closed += (_, _) => { _search = null; AuxiliaryPageClosed(); };
         }
         _search.Show();
         if (_search.WindowState == WindowState.Minimized) _search.WindowState = WindowState.Normal;
@@ -459,6 +658,26 @@ public partial class App : Application, IWindowHost
     }
 
     public void CloseSearch() => _search?.Close();
+
+    /// <summary>把最新保存状态中的 historySources 解析为真实文件夹路径并交给监看服务；失效引用自动跳过。</summary>
+    private void ReconcileHistorySources(AppState state)
+    {
+        if (_history is null) return;
+        _history.SetEnabled(state.Preferences.HistoryEnabled ?? true);
+        var sources = state.Preferences.HistorySources;
+        if (sources is null || sources.Count == 0)
+        {
+            _history.Reconcile(Array.Empty<(string, string, string)>());
+            return;
+        }
+        var roots = new List<(string projectId, string itemId, string path)>();
+        foreach (var source in sources)
+        {
+            var item = state.Projects.FirstOrDefault(p => p.Id == source.ProjectId)?.Items.FirstOrDefault(i => i.Id == source.ItemId);
+            if (item is { Kind: "folder" }) roots.Add((source.ProjectId, source.ItemId, item.Path));
+        }
+        _history.Reconcile(roots);
+    }
 
     private void RegisterSearchHotkey()
     {
@@ -473,6 +692,11 @@ public partial class App : Application, IWindowHost
             (binding, request) => Task.Run(() =>
             {
                 bool Authorized() => !_exiting && (_store!.Current.Preferences.Shortcuts ?? []).Contains(binding);
+                if(binding.Action=="workflow")
+                {
+                    if(!Authorized() || _actions is null)return false;
+                    _actions.Run(binding.WorkflowId!,Authorized);return true;
+                }
                 return Authorized() && _launcher!.OpenItem(request, binding.ProjectId!, binding.ItemId!, Authorized).Accepted;
             }));
         _router!.Shortcuts = _shortcuts;
@@ -486,7 +710,6 @@ public partial class App : Application, IWindowHost
                 _recordingTimer.Start();
             }
         };
-        _dock!.Deactivated += (_, _) => _shortcuts.Detach("dock");
         _shortcuts.Reconcile();
     }
 
@@ -499,7 +722,7 @@ public partial class App : Application, IWindowHost
             case "dock": _edge?.TriggerFromTray("shortcut-dock"); break;
             case "project":
             case "edit":
-                _shortcutActivation.Request(binding, serial, Environment.TickCount64);
+                _shortcutActivation.Request(binding, serial, Environment.TickCount64, coldStart: _dock?.HasSynced != true);
                 if (_dockVisibility.Phase == DockVisibilityPhase.Visible)
                 {
                     // Even an already-visible document must acknowledge a fresh visibility/layout turn.
@@ -508,7 +731,7 @@ public partial class App : Application, IWindowHost
                     _router!.BroadcastVisibility(true, _dockVisibility.VisibilityId);
                 }
                 else _edge?.TriggerFromTray("shortcut-project-edit");
-                if (_dockVisibility.Phase == DockVisibilityPhase.Hidden && !_pendingDockShow) _shortcutActivation.Clear();
+                if (_dockVisibility.Phase == DockVisibilityPhase.Hidden && !_pendingDockMonitor.HasValue) _shortcutActivation.Clear();
                 break;
         }
     }
@@ -519,7 +742,7 @@ public partial class App : Application, IWindowHost
         var showItem = new MenuItem { Header = "显示 Luma" };
         showItem.Click += (_, _) => _edge?.TriggerFromTray("tray-menu");
         var pauseItem = new MenuItem { Header = "暂停边缘唤出", IsCheckable = true };
-        pauseItem.Click += (_, _) => _edge?.SetPaused(pauseItem.IsChecked);
+        pauseItem.Click += (_, _) => {_edge?.SetPaused(pauseItem.IsChecked);_actionDropWindow?.Hide();};
         var settingsItem = new MenuItem { Header = "设置" };
         settingsItem.Click += (_, _) => ((IWindowHost)this).OpenSettings("projects");
         var exitItem = new MenuItem { Header = "退出" };
@@ -547,12 +770,16 @@ public partial class App : Application, IWindowHost
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
+        _desktopOrganizer?.Dispose();
         _lifecycle.RequestExit($"windows-session-ending:{e.ReasonSessionEnding}");
         base.OnSessionEnding(e);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _desktopOrganizer?.Dispose();
+        _actions?.Dispose();
+        _actionOperations?.Dispose();
         _lifecycle.ExitStarting(e.ApplicationExitCode);
         try
         {
@@ -565,22 +792,27 @@ public partial class App : Application, IWindowHost
             _lifecycle.RecordException("exit-cleanup", ex, true);
             throw;
         }
+        finally { Log.Flush(); }
     }
 
     private void CleanupHost()
     {
+        _dockMemory?.Dispose();
         _dockCloseTimer.Stop();
         _exiting = true;
         _recordingTimer.Stop();
         _shortcuts?.Dispose();
         // 已回应成功的配置在保存时即已落盘；此处只做释放。
         _hotkeySource?.Dispose();
+        _actionDrag?.End();
+        _actionDropWindow?.Dispose();
         _edge?.Dispose();
         _monitors?.Dispose();
         _tray?.Dispose();
         try { _dock?.Close(); } catch (Exception ex) { _lifecycle.RecordException("close-dock", ex, false); }
         try { _settings?.Close(); } catch (Exception ex) { _lifecycle.RecordException("close-settings", ex, false); }
         try { _search?.Close(); } catch (Exception ex) { _lifecycle.RecordException("close-search", ex, false); }
+        _history?.Dispose();
         _stopListener.Set();
         _activateListener?.Join(1000);
         _activateSignal?.Dispose();

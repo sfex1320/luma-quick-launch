@@ -20,7 +20,7 @@ async function setup(page: Page, height: number, iconSize: number, theme: 'light
     } };
   }, state);
   await page.goto(system ? '/?mode=native&section=system' : '/?view=dock&mode=native');
-  if (system) { await page.getByRole('button', { name: '设置与备份', exact: true }).click(); return; }
+  if (system) { await expect(page.getByRole('button', { name: '系统与备份', exact: true })).toHaveAttribute('aria-current', 'page'); return; }
   await expect(page.locator('.dock-label')).toHaveCount(4);
   await expect.poll(() => page.locator('.dock-wrap').evaluate(el => el.getAnimations().every(animation => animation.playState === 'finished'))).toBe(true);
   await expect(page.locator('.dock-project>.native-software-icon')).toHaveCount(1);

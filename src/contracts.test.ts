@@ -2,6 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { StateSchema, HostEventSchema, resultSchemas, LaunchCommandSchema, ItemSchema } from './contracts';
 import { initialState } from './data';
 describe('boundary validation', () => {
+  it('strips retired geometry and rejects retired activation status events', () => {
+    expect(HostEventSchema.parse({event:'window.visibility',data:{visible:true,placement:'bottom',anchorPercent:3}})).toEqual({event:'window.visibility',data:{visible:true}});
+    expect(HostEventSchema.safeParse({event:'activation.status',data:{placement:'taskbar-left',active:false,message:'old'}}).success).toBe(false);
+  });
+  it('keeps location verification metadata while accepting legacy replies', () => {
+    for (const value of [{ accepted: true }, { accepted: true, openingResult: null, verified: false }, { accepted: true, openingResult: 'newTab', verified: true }])
+      expect(resultSchemas['shell.openLocation'].parse(value)).toEqual(value);
+    expect(resultSchemas['shell.openLocation'].safeParse({ accepted: true, openingResult: 'guessed' }).success).toBe(false);
+  });
   it('matches native URL and embedded icon validation before saving', () => {
     const base = { id: 'web', name: 'site', path: 'https://example.com/', kind: 'url' };
     expect(ItemSchema.safeParse(base).success).toBe(true);

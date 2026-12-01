@@ -82,7 +82,7 @@ test('directory files, subfolders, group apps, URLs and recent files can all be 
   expect(kinds).toEqual(['folder','file','url','app','file']);
 });
 
-test('favorite launch uses its saved identity and collapses; wake restores previous menu',async({page})=>{
+test('favorite launch uses its saved identity and collapses; wake shows history until explicit entry',async({page})=>{
   await setup(page); await page.getByRole('button',{name:'整理图标',exact:true}).click();
   await page.locator('[data-drop-project="root"] .dock-project').press('ArrowDown');
   await page.getByRole('button',{name:'收藏 设计.psd',exact:true}).click();await saved(page,1);
@@ -92,6 +92,9 @@ test('favorite launch uses its saved identity and collapses; wake restores previ
   await expect(page.locator('.dock')).toHaveCount(0);
   expect(await calls(page)).toMatchObject([{method:'shell.openItem',params:{projectId:expect.any(String),itemId:expect.any(String)}}]);
   await page.evaluate(()=>(window as any).__emitVisible(true));
+  await expect(page.locator('.history-strip')).toBeVisible();
+  await expect(page.getByLabel('工作 文件夹堆叠', {exact:true})).toHaveCount(0);
+  await page.locator('[data-drop-project="root"] .dock-project').press('ArrowDown');
   await expect(page.getByLabel('工作 文件夹堆叠', {exact:true})).toBeVisible();
   await page.getByRole('button',{name:'整理图标',exact:true}).click();
   await expect(page.getByRole('button',{name:'取消收藏 设计.psd',exact:true}).first()).toBeVisible();

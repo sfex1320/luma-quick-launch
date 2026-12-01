@@ -12,9 +12,10 @@ async function loadDock(page: Page, reducedMotion = false, width = 640, motionSp
     let visibilityId = 0;
     const host = window as any;
     host.__motionCalls = [];
-    host.__motionShow = (visible: boolean) => listeners.forEach(listener => listener({ data: {
-      protocol: 1, type: 'event', event: 'window.visibility', data: { visible, visibilityId: ++visibilityId },
+    host.__motionShow = (visible: boolean, stateRevision?: number) => listeners.forEach(listener => listener({ data: {
+      protocol: 1, type: 'event', event: 'window.visibility', data: { visible, visibilityId: ++visibilityId, stateRevision },
     } }));
+    host.__motionState = initial;
     host.chrome = host.chrome || {};
     host.chrome.webview = {
       addEventListener: (_: string, listener: typeof listeners[number]) => listeners.push(listener),
@@ -23,7 +24,7 @@ async function loadDock(page: Page, reducedMotion = false, width = 640, motionSp
         // Hold a fresh expanded layout until the test explicitly acknowledges it.
         const respond = () => listeners.forEach(listener => listener({ data: { protocol: 1,
           type: 'response', id: req.id, ok: true,
-          result: req.method === 'app.getState' ? initial : { applied: true },
+          result: req.method === 'app.getState' ? host.__motionState : { applied: true },
         } }));
         if (req.method === 'window.sync' && req.params.expanded && host.__holdMotionLayout) host.__motionAcks.push(respond);
         else setTimeout(respond, 0);
@@ -34,6 +35,45 @@ async function loadDock(page: Page, reducedMotion = false, width = 640, motionSp
   await page.goto('/?view=dock&mode=native');
   await expect(page.locator('.dock-handle')).toBeAttached();
 }
+
+test('each wake reports its viewport scale, hit rectangles and fresh acknowledgement id', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: test.info().project.use.baseURL, deviceScaleFactor: 1.75 });
+  try {
+    const page = await context.newPage();
+    await loadDock(page, true);
+    const lastLayout = () => page.evaluate(() => (window as any).__motionCalls.filter((c: any) => c.method === 'window.sync').at(-1)?.params);
+    for (const id of [1, 3]) {
+      await page.evaluate(() => (window as any).__motionShow(true));
+      await expect.poll(lastLayout).toMatchObject({ expanded: true, devicePixelRatio: 1.75, visibilityId: id, idleReleaseEligible: false });
+      const { rects } = await lastLayout();
+      const box = await page.locator('.dock').boundingBox();
+      expect(box).toBeTruthy();
+      const x = box!.x + box!.width / 2, y = box!.y + box!.height / 2;
+      expect(rects.some((r: DOMRect) => x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)).toBe(true);
+      await page.evaluate(() => (window as any).__motionShow(false));
+      await expect.poll(lastLayout).toMatchObject({ expanded: false, visibilityId: id + 1 });
+    }
+  } finally { await context.close(); }
+});
+
+test('warm shows read workspace data again only after a missed edit or from an older host', async ({ page }) => {
+  await loadDock(page, true);
+  const reads = () => page.evaluate(() => (window as any).__motionCalls.filter((c: any) => c.method === 'app.getState').length);
+  const initialReads = await reads();
+  await page.evaluate(() => (window as any).__motionShow(true, 0));
+  await expect(page.locator('.dock-wrap')).toBeVisible();
+  expect(await reads()).toBe(initialReads);
+  await page.evaluate(() => {
+    const host = window as any;
+    host.__motionState.revision++;
+    host.__motionState.projects[0].name = '另一窗口保存的项目';
+    host.__motionShow(true, 1);
+  });
+  await expect(page.locator('.dock-project').first()).toContainText('另一窗口保存的项目');
+  expect(await reads()).toBe(initialReads + 1);
+  await page.evaluate(() => (window as any).__motionShow(true));
+  await expect.poll(reads).toBe(initialReads + 2);
+});
 
 test('native exit is not reversed by renderer pointer movement or focus changes from other windows', async ({ page }) => {
   await loadDock(page);
@@ -80,7 +120,7 @@ test('entrance starts above the edge and waits for expanded layout before a cont
       return { y: m.m42, scaleX: m.m11, scaleY: m.m22, opacity: Number(getComputedStyle(el).opacity) };
     }) };
   });
-  expect(samples.duration).toBe(520);
+  expect(samples.duration).toBe(150);
   samples.frames.forEach((frame, i) => {
     expect(frame.scaleX).toBe(1); expect(frame.scaleY).toBe(1);
     expect(frame.opacity).toBe(1);
@@ -101,15 +141,15 @@ test('exit remains mounted, reverses at the current frame, and does not sync eve
   await page.evaluate(() => { (window as any).__motionCalls = []; (window as any).__motionShow(false); });
   await expect(wrap).toHaveClass(/dock-closing/);
   const before = await wrap.evaluate(el => {
-    const a = el.getAnimations()[0]; a.pause(); a.currentTime = 300;
-    const bottomAt300 = el.getBoundingClientRect().bottom;
+    const a = el.getAnimations()[0]; a.pause(); a.currentTime = 200;
+    const bottomMid = el.getBoundingClientRect().bottom;
     a.currentTime = 120;
     const style = getComputedStyle(el);
-    return { transform: style.transform, opacity: style.opacity, duration: a.effect!.getTiming().duration, bottomAt300 };
+    return { transform: style.transform, opacity: style.opacity, duration: a.effect!.getTiming().duration, bottomMid };
   });
-  expect(before.duration).toBe(450);
+  expect(before.duration).toBe(260);
   expect(Number(before.opacity)).toBe(1);
-  expect(before.bottomAt300).toBeGreaterThan(0);
+  expect(before.bottomMid).toBeGreaterThan(0);
   await page.evaluate(() => (window as any).__motionShow(true));
   await expect(wrap).not.toHaveClass(/dock-closing/);
   const first = await wrap.evaluate(el => (el.getAnimations()[0].effect as KeyframeEffect).getKeyframes()[0]);
@@ -132,6 +172,50 @@ test('reduced motion exits immediately without retaining an invisible dock', asy
   await expect.poll(() => page.evaluate(() => (window as any).__motionCalls.filter((call: any) => call.method === 'window.sync').at(-1).params.expanded)).toBe(false);
 });
 
+test('a settled dock drops its entrance effect and releases the detached bar on close', async ({ page }) => {
+  await loadDock(page, false, 640, 'relaxed');
+  await page.evaluate(() => (window as any).__motionShow(true));
+  const wrap = page.locator('.dock-wrap');
+  await expect(wrap).toBeVisible();
+  await expect.poll(() => wrap.evaluate(el => el.getAnimations().length)).toBe(0);
+  await page.evaluate(() => (window as any).__motionShow(false));
+  await expect(wrap).toHaveClass(/dock-closing/);
+  const exit = await wrap.evaluateHandle(el => {
+    const animation = el.getAnimations()[0];
+    animation.finish();
+    return animation;
+  });
+  try {
+    await expect(wrap).toHaveCount(0);
+    await expect.poll(() => exit.evaluate(animation => animation.playState)).toBe('idle');
+  } finally {
+    await exit.dispose();
+  }
+});
+
+test('closing the dock also cleans up a completed width animation on its removed nav', async ({ page }) => {
+  await loadDock(page);
+  await page.evaluate(() => (window as any).__motionShow(true, 0));
+  const wrap = page.locator('.dock-wrap');
+  await expect(wrap).toBeVisible();
+  await page.evaluate(() => {
+    const host = window as any;
+    host.__motionState.preferences.width = 1040;
+    host.__motionShow(true, ++host.__motionState.revision);
+  });
+  const widthEffect = await page.waitForFunction(() =>
+    document.querySelector('.dock[data-width-animating]')?.getAnimations()
+      .find(a => (a.effect as KeyframeEffect).getKeyframes().some(frame => String(frame.transform).includes('scaleX'))));
+  try {
+    await widthEffect.evaluate(animation => animation!.finish());
+    await page.evaluate(() => (window as any).__motionShow(false));
+    await expect(wrap).toHaveCount(0);
+    await expect.poll(() => widthEffect.evaluate(animation => animation!.playState)).toBe('idle');
+  } finally {
+    await widthEffect.dispose();
+  }
+});
+
 test('explicit software animation remains enabled when Windows requests reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await loadDock(page, false);
@@ -145,12 +229,12 @@ test('explicit software animation remains enabled when Windows requests reduced 
     state: el.getAnimations()[0].playState,
   }));
   expect(animation.reducedMedia).toBe(true);
-  expect(animation.duration).toBe(520);
+  expect(animation.duration).toBe(150);
   expect(animation.bottom).toBeLessThan(0);
   expect(animation.state).toBe('paused');
 });
 
-test('a stack wider than the dock keeps its whole painted width inside the native exit region', async ({ page }) => {
+test('a wider stack keeps its whole painted width inside the native exit region', async ({ page }) => {
   await loadDock(page, false, 320);
   await page.evaluate(() => (window as any).__motionShow(true));
   const wrap = page.locator('.dock-wrap');
@@ -269,14 +353,16 @@ test('a returning submenu reverses from its current frame and waits for the bar 
     return { transform: getComputedStyle(el).transform, delay: a.effect!.getTiming().delay };
   });
   expect(after.transform).toBe(before);
-  expect(after.delay).toBe(520);
+  expect(after.delay).toBe(150);
   await panel.evaluate(el => el.getAnimations()[0].play());
   await expect.poll(() => panel.evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
   await page.evaluate(() => (window as any).__motionShow(false));
   await expect(wrap).toHaveCount(0);
   await page.evaluate(() => (window as any).__motionShow(true));
-  await expect(panel).toBeAttached();
-  expect(await panel.evaluate(el => el.getAnimations()[0].effect!.getTiming().delay)).toBe(520);
-  await expect.poll(() => panel.evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
-  await expect(panel).toBeVisible();
+  const history = page.locator('.history-strip');
+  await expect(history).toBeAttached();
+  await expect(panel).toHaveCount(0);
+  expect(await history.evaluate(el => el.getAnimations()[0].effect!.getTiming().delay)).toBe(150);
+  await expect.poll(() => history.evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
+  await expect(history).toBeVisible();
 });

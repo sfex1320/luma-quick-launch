@@ -11,7 +11,7 @@ const exe = path.resolve(process.env.LUMA_TEST_EXE);
 if (exe.toLowerCase() === path.join(root, 'APP/Luma/Luma.exe').toLowerCase()) throw new Error('Do not manipulate the live user process');
 assertExecutableIdle(exe);
 const data = await mkdtemp(path.join(tmpdir(), 'luma-activation-diagnostic-'));
-const host = spawn(exe, ['--startup'], { env: { ...process.env, LUMA_DATA_DIRECTORY: data }, windowsHide: true, stdio: 'ignore' });
+const host = spawn(exe, ['--startup'], { env: { ...process.env, LUMA_DATA_DIRECTORY: data, LUMA_DIAGNOSTICS: '1' }, windowsHide: true, stdio: 'ignore' });
 const evidence = { result: 'pending', exe, data, checks: [] };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const inspect = () => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-File', path.join(root, 'native/tests/Inspect-NativeWindow.ps1'), '-TargetProcessId', String(host.pid)], { encoding: 'utf8', windowsHide: true }));
@@ -25,7 +25,7 @@ try {
     await wait(500);
     assert.equal(host.exitCode, null);
     snapshot = inspect();
-    if (snapshot.some(w => w.Title === 'Luma Hotzone') && (await readLog()).includes('phase=Hidden expanded=False')) break;
+    if (snapshot.some(w => w.Title === 'Luma Hotzone') && (await readLog()).includes('热区已启动')) break;
   }
   const hotspots = snapshot.filter(w => w.Title === 'Luma Hotzone' && w.Visible);
   assert(hotspots.length > 0, 'At least one non-fullscreen hotspot available');

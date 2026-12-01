@@ -200,6 +200,23 @@ public sealed class SearchServiceTests : IDisposable
         Assert.Contains("已保存文件/目录入口", (await service.QueryAsync("a", "Materails", "all", fuzzyNames: true)).Note);
     }
 
+    [Fact]
+    public async Task SearchUsesSharedRelocationLauncherAndFolderActionIsClientBound()
+    {
+        Save(@"C:\old\parent\project");
+        var provider = new Provider { Items = [new IndexedSearchItem("project", @"D:\new\parent\project", "folder")] };
+        _probe.Existing.Add(@"D:\new\parent\project");
+        _probe.Existing.Add(@"D:\new\parent");
+        var launcher = new LaunchService(_store, _shell, _probe, relocation: new RelocationService(provider));
+        var service = new SearchService(_store, provider, _shell, _probe, launch: launcher);
+        var result = Assert.Single((await service.QueryAsync("search", "", "shortcuts")).Results);
+        Assert.True(service.Open("search", "open", result.Id).Accepted);
+        Assert.Equal(@"D:\new\parent\project", _store.Current.Projects[0].Items[0].Path);
+        Assert.False(service.Open("other", "parent", result.Id, "folder").Accepted);
+        Assert.True(service.Open("search", "parent", result.Id, "folder").Accepted);
+        Assert.Equal(@"D:\new\parent", _shell.Launched.Last());
+    }
+
     private sealed class Provider : IWindowsSearchProvider
     {
         public bool Fail; public int Calls;

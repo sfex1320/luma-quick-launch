@@ -1,13 +1,16 @@
 import { test, expect } from '@playwright/test';
-const openPage = async (page: import('@playwright/test').Page, name: string) => {
-  await page.getByRole('navigation', { name: '驾驶舱导航' }).locator('button', { hasText: name }).click();
-};
+import { launchTab, preferenceTab } from './settings-navigation';
 test.beforeEach(async ({ page }) => {
-  await page.goto('/'); await expect(page.getByRole('heading', { name: '总览' })).toBeVisible();
-  // Manual coordinate gestures must measure the settled target, as locator.click would.
-  await expect.poll(() => page.locator('.dock-wrap').evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '快捷启动', exact: true })).toBeVisible();
 });
 test('long press slides to one child without opening the root', async ({ page }) => {
+  await preferenceTab(page, '打开与唤出');
+  await page.getByText('更多唤出和收起选项', { exact: true }).click();
+  await page.getByLabel('显示成功与已请求提示').check();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('luma.state.v1') || '{}').preferences?.showSuccessNotices)).toBe(true);
+  await launchTab(page, '浮岛预览');
+  await expect.poll(() => page.locator('.dock-wrap').evaluate(el => el.getAnimations().every(animation => animation.playState === 'finished'))).toBe(true);
   const origin = page.getByRole('button', { name: '打开 品牌设计 主目录，长按展开堆叠' });
   const box = await origin.boundingBox();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2); await page.mouse.down();
@@ -21,6 +24,8 @@ test('long press slides to one child without opening the root', async ({ page })
   await expect(page.getByRole('region', { name: '品牌设计 文件夹堆叠' })).toHaveCount(0);
 });
 test('long press cancellation never launches', async ({ page }) => {
+  await launchTab(page, '浮岛预览');
+  await expect.poll(() => page.locator('.dock-wrap').evaluate(el => el.getAnimations().every(a => a.playState === 'finished'))).toBe(true);
   const b = await page.getByRole('button', { name: '打开 品牌设计 主目录，长按展开堆叠' }).boundingBox();
   await page.mouse.move(b!.x + 25, b!.y + 25); await page.mouse.down();
   await expect(page.getByRole('region', { name: '品牌设计 文件夹堆叠' })).toBeVisible();
@@ -28,7 +33,7 @@ test('long press cancellation never launches', async ({ page }) => {
   await expect(page.locator('.toast[role=status]')).toHaveCount(0);
 });
 test('project editing persists and search finds the new item', async ({ page }) => {
-  await openPage(page, '项目');
+  await launchTab(page, '快捷项');
   await page.getByRole('button', { name: '新建项目', exact: true }).last().click();
   await page.getByLabel('项目名称', { exact: true }).fill('验收项目');
   await page.getByLabel('入口 1 路径').fill('D:\\Acceptance');
@@ -36,7 +41,7 @@ test('project editing persists and search finds the new item', async ({ page }) 
   await expect(page.locator('.project-grid').getByRole('button', { name: '验收项目', exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('luma.state.v1') || '{}').projects?.some((p: { name: string }) => p.name === '验收项目'))).toBeTruthy();
   await page.reload();
-  await openPage(page, '项目');
+  await launchTab(page, '快捷项');
   await expect(page.locator('.project-grid').getByRole('button', { name: '验收项目', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '搜索全部入口' }).click();
   await page.getByLabel('搜索项目和文件夹').fill('验收项目');
@@ -44,8 +49,9 @@ test('project editing persists and search finds the new item', async ({ page }) 
 });
 test('appearance, overflow, theme and persisted settings', async ({ page }) => {
   await page.setViewportSize({ width: 340, height: 844 });
-  await openPage(page, '外观');
+  await preferenceTab(page, '外观');
   await page.getByLabel('初始宽度', { exact: true }).fill('320');
+  await expect.poll(() => page.locator('.dock-launchers').evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(64);
   await expect.poll(() => page.locator('.dock-launchers').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
   await page.locator('.dock-slot').last().scrollIntoViewIfNeeded();
   await expect.poll(() => page.locator('.dock-launchers').evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
@@ -64,7 +70,8 @@ test('native mode fails explicitly instead of falling back to demo', async ({ pa
 });
 test('keyboard alternative and narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('heading', { name: '总览' })).toBeVisible();
+  await launchTab(page, '浮岛预览');
+  await expect(page.getByRole('navigation', { name: '快捷启动面板' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const last = page.locator('.dock-project').last();
   await last.focus(); await page.keyboard.press('ArrowDown');

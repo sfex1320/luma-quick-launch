@@ -37,6 +37,7 @@ public sealed class RealFolderFileSystem : IFolderFileSystem
 /// <summary>Opaque, client/root-bound capabilities. No paths are accepted from the web page.</summary>
 public sealed class FolderService
 {
+    public event Action<string, string, string, string>? LocalItemOpened;
     private sealed record Capability(string Client, string Project, string Item, string Root, string Path, bool Directory, DateTimeOffset Expires);
     // A timed-out network operation retains its slot until the actual IO ends. No abandoned-task growth.
     private static readonly SemaphoreSlim Workers = new(2, 2);
@@ -83,8 +84,13 @@ public sealed class FolderService
                     throw new FolderOperationException(ProtocolErrors.AccessDenied, "快捷方式可能指向当前目录之外，请将目标另存为入口后打开。");
                 EnsureRootUnchanged(projectId, itemId, root);
                 token.ThrowIfCancellationRequested();
-                var error = _shell.TryLaunch(capability.Path);
-                return error is null ? LaunchOutcome.Ok() : LaunchOutcome.Fail(ProtocolErrors.AccessDenied, error);
+                var opening = _shell.Open(capability.Path, () => CapabilityStillAuthorized(clientId, projectId, itemId, entryId, capability), cancellation: token);
+                if (opening.Accepted)
+                {
+                    try { LocalItemOpened?.Invoke(capability.Path, projectId, itemId, capability.Directory ? "folder" : "file"); }
+                    catch (Exception ex) { Log.Warn($"目录打开历史记录失败：{ex.Message}"); }
+                }
+                return opening.Accepted ? LaunchOutcome.Ok(opening) : LaunchOutcome.Fail(ProtocolErrors.AccessDenied, opening.Error!);
             }));
             _requests[key] = (work, _clock());
             return work.Value;
@@ -95,6 +101,25 @@ public sealed class FolderService
     {
         lock (_gate)
             foreach (var id in _tokens.Where(p => p.Value.Client == clientId).Select(p => p.Key).ToArray()) _tokens.Remove(id);
+    }
+
+    internal AuthorizedFileSource CaptureOpeningSource(string client, string project, string item, string entryId)
+    {
+        var resolved = ResolveMutationEntry(client, project, item, entryId);
+        var capability = ResolveToken(client, project, item, resolved.Root, entryId);
+        return new(resolved.Path, () => CapabilityStillAuthorized(client, project, item, entryId, capability));
+    }
+
+    private bool CapabilityStillAuthorized(string client, string project, string item, string id, Capability expected)
+    {
+        // State first, token gate second. ResolveRoot performs only in-memory/path checks.
+        try
+        {
+            if (!SamePath(ResolveRoot(project, item), expected.Root)) return false;
+            return ReferenceEquals(ResolveToken(client, project, item, expected.Root, id), expected);
+        }
+        catch (FolderOperationException) { return false; }
+        catch (ArgumentException) { return false; }
     }
 
     // Only the bounded explicit disk-operation service consumes this internal authority snapshot.

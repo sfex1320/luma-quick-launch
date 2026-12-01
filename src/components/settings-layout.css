@@ -1,0 +1,65 @@
+/* Native caption, sidebar and settings share the existing WindowTheme palette. */
+.cockpit { background: var(--side); }
+.cockpit .cp-sidebar { width: 196px; height: 100vh; gap: 26px; padding: 22px 13px 16px; }
+.cockpit .cp-brand { align-self: flex-start; width: auto; padding: 0 8px; margin: 0; gap: 9px; }
+.cockpit .cp-brand-name { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 580; font-size: 21px; line-height: 1; letter-spacing: .025em; }
+.cockpit .cp-brand img { width: 35px; height: 35px; }
+.cockpit .cp-nav { display: grid; gap: 5px; }
+.cockpit .cp-nav button { padding: 0 12px; gap: 11px; min-height: 40px; font-size: 14px; font-weight: 450; }
+.cockpit .cp-nav button.active { background: #dfece2; color: #234d35; font-weight: 620; }
+:root[data-theme="dark"] .cockpit .cp-nav button.active { background: #304036; color: #d4ecd9; }
+.cockpit .cp-content { width: 100%; max-width: none; padding: clamp(20px,3.4vw,48px); background: var(--side); }
+.cockpit .cp-content > * { max-width: 1100px; margin-left: auto; margin-right: auto; }
+.cockpit .cp-pagehead { align-items: center; margin-bottom: 20px; }
+.cockpit .cp-pagehead h1 { font-size: clamp(27px,3vw,36px); font-weight: 650; letter-spacing: -.025em; }
+.cockpit .cp-pagehead-actions { gap: 8px; flex-wrap: wrap; padding: 0; }
+.cockpit .cp-secondary { border: 1px solid var(--line); }
+.cockpit .cp-primary { background: #2c543d; color: #fff; }
+:root[data-theme="dark"] .cockpit .cp-primary { background: #acd5ba; color: #18261e; }
+.cockpit .cp-secondary:hover, .cockpit .settings-tabs button:hover { background: var(--soft); }
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 0 12px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.settings-tabs button { font-size: 13px; padding: 7px 12px; color: var(--ink-soft); border-radius: 7px; }
+.settings-tabs button[aria-current="page"] { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; color: var(--ink); }
+.cockpit .cp-card { border-color: var(--line); border-radius: 13px; }
+.cockpit .cp-card-head { border-color: var(--line); background: var(--card); }
+.cockpit .cp-card-head strong small { font-weight: 450; color: var(--ink-soft); margin-left: 4px; }
+.cockpit .settings-drop-guide { display: flex; align-items: center; gap: 16px; padding: 16px 20px; background: #e9f1e9; color: #2e4c37; border: 1px solid #d3e2d5; border-radius: 12px; }
+.cockpit .settings-drop-guide strong { font-size: 15px; }
+.cockpit .settings-drop-guide p { font-size: 12px; margin-top: 4px; color: inherit; }
+:root[data-theme="dark"] .cockpit .settings-drop-guide { color: #d1e3d4; background: #29392f; border-color: #3d5142; }
+.cockpit .project-card, .cockpit .add-project-card { border-color: var(--line); }
+.cockpit .cp-footer { justify-content: flex-start; gap: 7px; border-color: var(--line); }
+.preference-section { margin-bottom: 21px; }
+.preference-section h2, .organizer-page h2 { font-size: 16px; font-weight: 650; margin-bottom: 9px; }
+.preference-rows { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.preference-rows > label { display: flex; min-height: 54px; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 16px; font-size: 14px; }
+.preference-rows > label + label { border-top: 1px solid var(--line); }
+.preference-rows select, .organizer-page select { min-width: 120px; max-width: 60%; border: 1px solid var(--line); border-radius: 7px; padding: 7px; background: var(--side); color: var(--ink); font: inherit; }
+.preference-rows input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--focus); }
+.advanced-options { padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.advanced-options summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.advanced-options[open] summary { margin-bottom: 14px; }
+.cockpit .settings-actions, .organizer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.organizer-page section { margin: 16px 0 22px; }
+.organizer-page .organizer-note { font-size: 13px; line-height: 1.6; color: var(--ink-soft); margin: 8px 0; }
+.organizer-preview { padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.organizer-preview ul { max-height: 225px; overflow: auto; padding-inline-start: 24px; font-size: 13px; line-height: 1.9; }
+.organizer-page .organizer-error { color: #a1433e; }
+:root[data-theme="dark"] .organizer-page .organizer-error { color: #ffb4aa; }
+@media (max-width: 860px) {
+  .cockpit .cp-sidebar { width: 100%; height: auto; gap: 8px; padding: 8px 12px; }
+  .cockpit .cp-nav { display: flex; flex-wrap: wrap; gap: 3px; }
+  .cockpit .cp-nav button { padding: 0 8px; min-height: 34px; }
+  .cockpit .cp-brand { padding: 0 5px; align-self: center; }
+  .cockpit .cp-content { padding: 18px; }
+}
+@media (max-width: 490px) {
+  .cockpit .cp-sidebar { align-items: flex-start; }
+  .cockpit .cp-nav button { gap: 4px; font-size: 12px; }
+  .cockpit .cp-pagehead-actions { gap: 5px; }
+  .preference-rows > label { font-size: 13px; gap: 8px; padding: 8px 12px; }
+}
+
+.project-list-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.project-list-controls .cp-secondary { min-height: 30px; }
+.project-pinned { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-soft); font-size: 11px; }

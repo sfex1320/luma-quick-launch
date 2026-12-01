@@ -18,7 +18,18 @@ public sealed class SearchWindow : Window, IHostClient
     {
         _router = router;
         Title = "Luma 搜索";
-        Width = 820; Height = 620; MinWidth = 480; MinHeight = 360;
+        Width = 920; Height = 640; MinWidth = 560; MinHeight = 400;
+        // Borderless with DWM shadow, rounded corners and edge resize; the page paints its own title bar.
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.CanResize;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 0,
+            ResizeBorderThickness = new Thickness(6),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(10),
+            UseAeroCaptionButtons = false,
+        });
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         // The dock is always topmost; a normal search window would be covered and unreachable.
         Topmost = true;
@@ -78,6 +89,14 @@ public sealed class SearchWindow : Window, IHostClient
         if (_web.CoreWebView2 is { } core)
             _ = core.ExecuteScriptAsync("document.querySelector('input')?.focus()");
     }
+    /// <summary>Frameless drag from the page's own title bar; ignored when the pointer is not pressed.</summary>
+    public void BeginDragMove()
+    {
+        try { DragMove(); }
+        catch (InvalidOperationException) { /* pointer not pressed */ }
+    }
+    public void Minimize() => WindowState = WindowState.Minimized;
+    public void ToggleMaximize() => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     void IHostClient.PostJson(string json) => Dispatcher.BeginInvoke(() =>
     {
         try { _web.CoreWebView2?.PostWebMessageAsJson(json); }

@@ -36,11 +36,8 @@ try {
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
         foreach ($notice in $notices) { Copy-Item -LiteralPath $notice.FullName -Destination $destination }
     }
-    foreach ($name in @('react', 'react-dom', 'scheduler', 'lucide-react', 'zod')) {
-        $source = Join-Path $root "node_modules/$name"
-        $dependency = Get-Content (Join-Path $source 'package.json') -Raw | ConvertFrom-Json
-        Copy-Notices $source "$name-$($dependency.version)"
-    }
+    & node (Join-Path $PSScriptRoot 'copy-production-notices.mjs') $root $licenses
+    if ($LASTEXITCODE -ne 0) { throw 'Production dependency notices failed.' }
     $assets = Get-Content (Join-Path $root 'native/Luma.Host/obj/project.assets.json') -Raw | ConvertFrom-Json
     $packageRoots = @($assets.packageFolders.PSObject.Properties.Name)
     $nativePackages = @($project.Project.ItemGroup.PackageReference | Where-Object { $_ } | ForEach-Object { "$($_.Include.ToLowerInvariant())/$($_.Version)" })
@@ -125,7 +122,7 @@ try {
     Set-Content -LiteralPath "$zip.sha256" -Encoding ASCII -Value "$hash  $archiveName.zip"
     Write-Host "Archive hash verified: $zip"
     Write-Host "Extracted verification directory: $extracted"
-    if ($DeferDesktopChecks) { Write-Host "Desktop checks DEFERRED: $($files.Count) files matched; do not claim native acceptance or replace the live app yet." }
+    if ($DeferDesktopChecks) { Write-Host "Desktop checks DEFERRED: $($files.Count) files matched; package integrity does not establish GUI acceptance." }
     else { Write-Host "Archive verified: $($files.Count) files; native checks: $($evidence.checks.Count)" }
     Write-Host "SHA256: $hash"
 } finally { Pop-Location }

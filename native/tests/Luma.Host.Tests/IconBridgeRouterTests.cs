@@ -35,7 +35,18 @@ public class IconBridgeRouterTests : IDisposable
         Assert.Equal(JsonValueKind.Null, response.GetProperty("result").GetProperty("dataUrl").ValueKind);
         Assert.Equal(0, _store.Current.Revision);
     }
+    [Fact]
+    public async Task UnknownActionTargetReturnsNullWithoutReadingAPathOrLaunching()
+    {
+        var response = await Send(new { actionId = "missing", targetId = "missing", size = 48 });
+        Assert.True(response.GetProperty("ok").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, response.GetProperty("result").GetProperty("dataUrl").ValueKind);
+    }
+
     [Theory]
+    [InlineData("{\"actionId\":\"a\",\"targetId\":\"t\",\"projectId\":\"p\"}")]
+    [InlineData("{\"actionId\":\"a\",\"targetId\":\"t\",\"path\":\"G:\\\\assets\\\\custom.exe\"}")]
+    [InlineData("{\"actionId\":\"a\",\"itemId\":\"t\"}")]
     [InlineData("{\"projectId\":\"p\",\"itemId\":\"main\",\"path\":\"C:\\\\Windows\\\\notepad.exe\"}")]
     [InlineData("{\"projectId\":\"p\",\"itemId\":\"main\",\"size\":63}")]
     [InlineData("{\"projectId\":\"p\",\"itemId\":\"main\",\"size\":null}")]

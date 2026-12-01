@@ -115,6 +115,7 @@ public sealed class WindowsSearchProvider : IWindowsSearchProvider
 
 public sealed class SearchService
 {
+    public event Action<string>? LocalSearchOpened;
     private static readonly IReadOnlyDictionary<string, string[]> AppAliasIdentities =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
@@ -165,12 +166,12 @@ public sealed class SearchService
     private readonly LaunchService _launch;
 
     public SearchService(StateStore store, IWindowsSearchProvider? provider = null, IShellExecutor? shell = null,
-        IFileSystemProbe? probe = null, Func<DateTimeOffset>? clock = null, TimeSpan? queryTimeout = null)
+        IFileSystemProbe? probe = null, Func<DateTimeOffset>? clock = null, TimeSpan? queryTimeout = null, LaunchService? launch = null)
     {
         _store = store; _provider = provider ?? new WindowsSearchProvider();
         _shell = shell ?? RealShellExecutor.Shared; _probe = probe ?? RealFileSystemProbe.Instance;
         _clock = clock ?? (() => DateTimeOffset.UtcNow); _queryTimeout = queryTimeout ?? TimeSpan.FromSeconds(4);
-        _launch = new LaunchService(store, _shell, _probe);
+        _launch = launch ?? new LaunchService(store, _shell, _probe);
     }
 
     public async Task<SearchResponse> QueryAsync(string clientId, string query, string scope, bool appAliases = true, bool fuzzyNames = false)
@@ -333,9 +334,9 @@ public sealed class SearchService
         }
     }
 
-    public LaunchOutcome Open(string clientId, string requestId, string resultId)
+    public LaunchOutcome Open(string clientId, string requestId, string resultId, string target = "file")
     {
-        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(requestId) || clientId.Length > 200 || requestId.Length > 200 || string.IsNullOrEmpty(resultId))
+        if (target is not ("file" or "folder") || string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(requestId) || clientId.Length > 200 || requestId.Length > 200 || string.IsNullOrEmpty(resultId))
             return LaunchOutcome.Fail("INVALID_REQUEST", "搜索打开参数无效。");
         Lazy<LaunchOutcome> work;
         lock (_gate)
@@ -349,19 +350,89 @@ public sealed class SearchService
                     return LaunchOutcome.Fail("INVALID_REQUEST", "搜索结果已过期，请重新搜索。");
                 // Do not evict live request records: keep idempotence for the whole capability lifetime.
                 if (_requests.Count >= 256) return LaunchOutcome.Fail("INVALID_REQUEST", "打开请求过多，请稍后重试。");
-                work = new Lazy<LaunchOutcome>(() => Resolve(capability), LazyThreadSafetyMode.ExecutionAndPublication);
+                work = new Lazy<LaunchOutcome>(() => target == "folder" ? OpenParent(clientId, resultId, capability) : Resolve(resultId, capability), LazyThreadSafetyMode.ExecutionAndPublication);
                 _requests[(clientId, requestId)] = (work, now);
             }
         }
         return work.Value;
     }
 
-    private LaunchOutcome Resolve(Capability capability)
+    internal string ResolveFilePath(string clientId, string resultId)
+    {
+        Capability cap;
+        lock (_gate)
+        {
+            if (!_capabilities.TryGetValue(resultId, out cap!) || cap.ClientId != clientId || cap.Expires <= _clock())
+                throw new FolderOperationException("INVALID_REQUEST", "搜索结果已过期，请重新搜索。");
+        }
+        var path = cap.Path;
+        if (cap.ProjectId is not null && cap.ItemId is not null)
+        {
+            var item = _store.Current.Projects.FirstOrDefault(p => p.Id == cap.ProjectId)?.Items.FirstOrDefault(i => i.Id == cap.ItemId);
+            if (item is null || item.Kind == "url") throw new FolderOperationException("INVALID_REQUEST", "该结果不是有效文件入口。");
+            path = item.Path;
+        }
+        if (path is null || PathRules.Validate(path) is not null || cap.Setting is not null)
+            throw new FolderOperationException("INVALID_REQUEST", "该结果不支持文件操作。");
+        return path;
+    }
+    private bool CapabilityAlive(string resultId, Capability expected)
+    {
+        lock (_gate) return _capabilities.TryGetValue(resultId, out var current) && ReferenceEquals(current, expected) && current.Expires > _clock();
+    }
+    internal AuthorizedFileSource CaptureOpeningSource(string clientId, string resultId)
+    {
+        Capability capability;
+        lock (_gate)
+        {
+            if (!_capabilities.TryGetValue(resultId, out capability!) || capability.ClientId != clientId || capability.Expires <= _clock())
+                throw new FolderOperationException("INVALID_REQUEST", "搜索结果已过期，请重新搜索。");
+        }
+        var saved = capability.ProjectId is not null && capability.ItemId is not null
+            ? _store.Current.Projects.FirstOrDefault(p => p.Id == capability.ProjectId)?.Items.FirstOrDefault(i => i.Id == capability.ItemId) : null;
+        var path = saved?.Path ?? capability.Path;
+        var kind = saved?.Kind;
+        if (path is null || PathRules.Validate(path) is not null || capability.Setting is not null ||
+            capability.ProjectId is not null && (saved is null || kind is not ("folder" or "file" or "app")))
+            throw new FolderOperationException("INVALID_REQUEST", "该结果不支持文件操作。");
+        return new(path, () =>
+        {
+            if (!CapabilityAlive(resultId, capability)) return false;
+            if (capability.ProjectId is null) return capability.Path == path;
+            var current = _store.Current.Projects.FirstOrDefault(p => p.Id == capability.ProjectId)?.Items.FirstOrDefault(i => i.Id == capability.ItemId);
+            return current is not null && current.Path == path && current.Kind == kind;
+        });
+    }
+    private LaunchOutcome OpenParent(string clientId, string resultId, Capability capability)
+    {
+        var path = ResolveFilePath(clientId, resultId);
+        var savedKind = capability.ProjectId is not null && capability.ItemId is not null
+            ? _store.Current.Projects.FirstOrDefault(p => p.Id == capability.ProjectId)?.Items.FirstOrDefault(i => i.Id == capability.ItemId)?.Kind : null;
+        bool Authorized()
+        {
+            if (!CapabilityAlive(resultId, capability)) return false;
+            if (capability.ProjectId is null || capability.ItemId is null) return capability.Path == path;
+            var saved = _store.Current.Projects.FirstOrDefault(p => p.Id == capability.ProjectId)?.Items.FirstOrDefault(i => i.Id == capability.ItemId);
+            return saved is not null && saved.Path == path && saved.Kind == savedKind;
+        }
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+        if (string.IsNullOrEmpty(parent)) parent = path;
+        return ProbePath(parent) ? LaunchPath(parent, Authorized) : LaunchOutcome.Fail("PATH_NOT_FOUND", "所在位置已移动或不可访问，请重新搜索。");
+    }
+    private bool ProbePath(string path)
+    {
+        if (!_probes.Wait(0)) return false;
+        var work = Task.Run(() => { try { return _probe.Exists(path); } finally { _probes.Release(); } });
+        try { return work.Wait(TimeSpan.FromSeconds(3)) && work.Result; }
+        catch (AggregateException) { return false; }
+    }
+
+    private LaunchOutcome Resolve(string resultId, Capability capability)
     {
         if (capability.ProjectId is not null && capability.ItemId is not null)
-            return _launch.OpenItem(Guid.NewGuid().ToString("N"), capability.ProjectId, capability.ItemId);
+            return _launch.OpenItem(Guid.NewGuid().ToString("N"), capability.ProjectId, capability.ItemId, () => CapabilityAlive(resultId, capability));
         if (capability.Setting is { } setting && Settings.Any(s => s.Uri == setting))
-            return LaunchPath(setting);
+            return LaunchPath(setting, () => CapabilityAlive(resultId, capability));
         if (capability.Path is not { } path || PathRules.Validate(path) is not null)
             return LaunchOutcome.Fail("INVALID_REQUEST", "搜索结果路径无效。");
         if (!_probes.Wait(0)) return LaunchOutcome.Fail("PATH_NOT_FOUND", "路径检查仍在进行，请稍后重试。");
@@ -371,12 +442,18 @@ public sealed class SearchService
             if (!probe.Wait(TimeSpan.FromSeconds(3)) || !probe.Result) return LaunchOutcome.Fail("PATH_NOT_FOUND", "搜索结果已移动或不可访问，请重新搜索。");
         }
         catch (AggregateException) { return LaunchOutcome.Fail("PATH_NOT_FOUND", "搜索结果不可访问。"); }
-        return LaunchPath(path);
+        var opened = LaunchPath(path, () => CapabilityAlive(resultId, capability));
+        if (opened.Accepted)
+        {
+            try { LocalSearchOpened?.Invoke(path); }
+            catch (Exception ex) { Log.Warn($"搜索打开历史记录失败：{ex.Message}"); }
+        }
+        return opened;
     }
 
-    private LaunchOutcome LaunchPath(string path)
+    private LaunchOutcome LaunchPath(string path, Func<bool> authorized)
     {
-        var error = _shell.TryLaunch(path);
-        return error is null ? LaunchOutcome.Ok() : LaunchOutcome.Fail("ACCESS_DENIED", error);
+        var opening = _shell.Open(path, authorized);
+        return opening.Accepted ? LaunchOutcome.Ok(opening) : LaunchOutcome.Fail("ACCESS_DENIED", opening.Error!);
     }
 }

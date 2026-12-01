@@ -21,24 +21,48 @@ async function attachHost(page: Page, echo = false, initial = initialState) {
           state = { ...req.params.state, revision: state.revision + 1 }; result = state; host.__hostState = state;
           if (echo) listeners.forEach(listener => listener({ data: { protocol: 1, type: 'event', event: 'app.stateChanged', data: state } }));
         } else if (req.method === 'window.sync') result = { applied: true };
+        else if (req.method === 'history.list') result = { entries: [] };
         else if (req.method === 'shell.pickFolder') result = null;
         else if (req.method === 'shell.pickFiles') result = (window as any).__pickedFiles ?? [];
         else if (req.method === 'shell.resolveDrop') result = (window as any).__resolvedDrop ?? [];
         else result = { accepted: true };
         setTimeout(() => listeners.forEach(listener => listener({ data: { protocol: 1, type: 'response', id: req.id, ok: true, result } })), req.method === 'shell.resolveDrop' ? ((window as any).__dropDelay ?? 20) : 20);
-        if (req.method === 'app.getState' && !initialVisibilitySent) { initialVisibilitySent = true; setTimeout(() => (window as any).__emitVisibility(true), 100); }
+        // The native host delivers its pending reveal once this dock has published its first hit region.
+        if (req.method === 'window.sync' && !initialVisibilitySent) {
+          initialVisibilitySent = true;
+          setTimeout(() => (window as any).__emitVisibility(true), 0);
+        }
       },
       postMessageWithAdditionalObjects: (req: any) => host.chrome.webview.postMessage(req),
     };
   }, { initial, echo });
 }
 
+test('a repositioned shortcut menu publishes its final clickable bounds', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 260 });
+  await attachHost(page);
+  await page.goto('/?view=dock&mode=native');
+  const launcher = page.getByRole('button', { name: '打开 品牌设计 主目录，长按展开堆叠', exact: true });
+  await launcher.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '快捷操作' });
+  await expect(menu).toBeVisible();
+  const compact = (await menu.boundingBox())!;
+  await page.setViewportSize({ width: 1600, height: 640 });
+  await expect.poll(async () => (await menu.boundingBox())!.y).toBeGreaterThan(compact.y + 10);
+  await expect.poll(() => menu.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    const latest = (window as any).__calls.filter((c: any) => c.method === 'window.sync').at(-1);
+    return latest.params.rects.some((r: DOMRect) => Math.abs(r.y - bounds.y) < 1 &&
+      Math.abs(r.x - bounds.x) < 1 && Math.abs(r.height - bounds.height) < 1 && Math.abs(r.width - bounds.width) < 1);
+  })).toBe(true);
+});
+
 test('bulk file replacement rejects capacity overflow without deleting existing shortcuts', async ({ page }) => {
   const initial = structuredClone(initialState);
   initial.projects[0].items = Array.from({ length: 200 }, (_, n) => ({ id: `item-${n}`, name: `file-${n}`, path: `C:\\file-${n}.txt`, kind: 'file' }));
   await attachHost(page, false, initial); await page.goto('/?mode=native&section=projects');
   await page.evaluate(() => { (window as any).__pickedFiles = [{ name: 'new1', path: 'C:\\one.txt', kind: 'file' }, { name: 'new2', path: 'C:\\two.txt', kind: 'file' }]; });
-  await page.getByRole('button', { name: '修改 品牌设计', exact: true }).click();
+  await page.getByRole('button', { name: '品牌设计', exact: true }).click();
   await page.getByRole('button', { name: '选择入口 1 文件或软件', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('本次未添加');
   await expect(page.getByLabel('入口 200 名称', { exact: true })).toHaveValue('file-199');
@@ -79,7 +103,10 @@ test('native overlay transparent root, compact hit region, final animation bound
     return call && r ? Math.abs(call.params.rects[1].y - r.y) : 999;
   })).toBeLessThan(0.5);
   const rects = await page.evaluate(() => (window as any).__calls.filter((c: any) => c.method === 'window.sync').at(-1).params.rects);
-  expect(rects[0].width).toBe(116); expect(rects[1].width).toBe(640);
+  expect(rects[0].width).toBe(116);
+  // Adaptive toolbar now includes the named desktop action; hit region follows the actual dock.
+  const dockBounds=await page.locator('.dock').boundingBox();
+  expect(rects[1].width).toBe(dockBounds!.width);
   await page.keyboard.press('Control+k');
   await expect.poll(() => page.evaluate(() => (window as any).__calls.some((c: any) => c.method === 'window.openSettings' && c.params.section === 'search'))).toBeTruthy();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -93,7 +120,7 @@ test('closing retains the native surface and reverses from its current frame', a
   await page.evaluate(() => (window as any).__emitVisibility(false));
   await expect(surface).toHaveClass(/dock-closing/);
   const before = await surface.evaluate(el => {
-    const animation = el.getAnimations()[0]; animation.pause(); animation.currentTime = 70;
+    const animation = el.getAnimations()[0]; animation.pause(); animation.currentTime = Number(animation.effect!.getTiming().delay) + 70;
     const style = getComputedStyle(el); return { opacity: Number(style.opacity), transform: style.transform };
   });
   expect(before.opacity).toBe(1); // The panel stays visible while physically sliding out.

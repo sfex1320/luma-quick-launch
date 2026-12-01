@@ -152,11 +152,11 @@ test('solid and frost materials restyle the submenu panel in both themes', async
   await setup(page, { material: 'solid' });
   const solid = await page.locator('.stack-panel').evaluate(el => { const s = getComputedStyle(el); return { backdrop: s.backdropFilter, bg: s.backgroundColor, image: s.backgroundImage }; });
   expect(solid.backdrop).toBe('none');
-  expect(solid.bg).toBe('rgba(238, 242, 233, 0.96)');
+  expect(solid.bg).toBe('rgb(238, 242, 233)');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   const darkSolid = await page.locator('.stack-panel').evaluate(el => { const s = getComputedStyle(el); return { backdrop: s.backdropFilter, bg: s.backgroundColor }; });
   expect(darkSolid.backdrop).toBe('none');
-  expect(darkSolid.bg).toBe('rgba(43, 61, 44, 0.965)');
+  expect(darkSolid.bg).toBe('rgb(43, 61, 44)');
 });
 
 test('frost material keeps the grain overlay on the submenu panel', async ({ page }) => {

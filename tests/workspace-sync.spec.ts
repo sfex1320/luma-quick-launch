@@ -35,6 +35,7 @@ async function attachHost(page: Page, initial: AppState = base) {
       postMessage: (request: any) => {
         calls.push(request);
         if (request.method === 'app.getState') setTimeout(() => respond(request.id, structuredClone(state)), 5);
+        else if (request.method === 'history.list') setTimeout(() => respond(request.id, { entries: [] }), 5);
         else if (request.method === 'app.saveState') saves.push(request);
         else if (request.method === 'window.sync') setTimeout(() => respond(request.id, { applied: true }), 5);
         else setTimeout(() => respond(request.id, { accepted: true }), 5);
@@ -58,7 +59,8 @@ test('editing again while a save is pending schedules a second CAS save', async 
   expect(second.params.state.preferences).toMatchObject({ width: 720, height: 120 });
   await page.evaluate(() => (window as any).__replySave(1));
   await expect.poll(() => page.evaluate(() => (window as any).__state().revision)).toBe(2);
-  await expect(page.getByText('已保存 · 本机配置')).toBeVisible();
+  await page.getByRole('button', { name: '系统与备份', exact: true }).click();
+  await expect(page.locator('.cp-kv').filter({ hasText: '保存状态' })).toContainText('已保存 · 修订 r2');
 });
 
 test('same-tick remote events merge with a local edit and settings matches the dock', async ({ page, context }) => {
@@ -100,10 +102,10 @@ test('a true same-field conflict preserves the local settings view and remote do
 
 test('a visible wake event re-reads host state', async ({ page }) => {
   await attachHost(page); await page.goto('/?mode=native&section=projects');
-  await expect(page.getByRole('button', { name: '修改 基准项目', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '基准项目', exact: true })).toBeVisible();
   const remote = structuredClone(base); remote.revision = 1; remote.projects[0].name = '唤醒后项目';
   const before = await page.evaluate(() => (window as any).__calls.filter((call: any) => call.method === 'app.getState').length);
   await page.evaluate(value => { (window as any).__setState(value); (window as any).__emitVisibility(); }, remote);
   await expect.poll(() => page.evaluate(() => (window as any).__calls.filter((call: any) => call.method === 'app.getState').length)).toBeGreaterThan(before);
-  await expect(page.getByRole('button', { name: '修改 唤醒后项目', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '唤醒后项目', exact: true })).toBeVisible();
 });

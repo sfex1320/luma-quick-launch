@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { defaults } from '../src/data';
+import { preferenceTab } from './settings-navigation';
 
 test('refresh registration failure when a chord becomes occupied during recording', async ({ page }) => {
   await page.addInitScript(preferences => {
@@ -31,7 +32,7 @@ test('refresh registration failure when a chord becomes occupied during recordin
     };
   }, defaults);
   await page.goto('/?mode=native');
-  await page.getByRole('button', { name: '快捷键', exact: true }).click();
+  await preferenceTab(page, '快捷键');
   const status = page.locator('.shortcut-binding small');
   await expect(status).toHaveText('全局快捷键已注册。');
   const recorder = page.getByLabel('录制快捷键');

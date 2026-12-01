@@ -5,6 +5,7 @@ namespace Luma.Host.Bridge;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ShortcutBinding
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? WorkflowId { get; init; }
     [JsonRequired] public string Id { get; init; } = "";
     [JsonRequired] public string Code { get; init; } = "";
     [JsonRequired] public bool Ctrl { get; init; }
@@ -21,7 +22,7 @@ public static class ShortcutRules
     public static readonly HashSet<string> DirectoryActions = new(StringComparer.Ordinal)
         { "openDirectory", "newFolder", "copyAddress", "runProject" };
     private static readonly HashSet<string> Actions = new(StringComparer.Ordinal)
-        { "dock", "search", "settings", "edit", "project", "item", "openDirectory", "newFolder", "copyAddress", "runProject" };
+        { "workflow", "dock", "search", "settings", "edit", "project", "item", "openDirectory", "newFolder", "copyAddress", "runProject" };
     private static readonly Dictionary<string, uint> Keys = CreateKeys();
     public static uint VirtualKey(string code) => code is not null && Keys.TryGetValue(code, out var key) ? key : 0;
     public static uint Modifiers(ShortcutBinding binding) => (binding.Alt ? 1u : 0) | (binding.Ctrl ? 2u : 0) | (binding.Shift ? 4u : 0);
@@ -47,9 +48,10 @@ public static class ShortcutRules
                 if (b.Action == "project" && b.ItemId is not null) yield return "项目快捷键不能携带入口 id。";
             }
             else if (b.ProjectId is not null || b.ItemId is not null) yield return "此快捷键动作不能携带目标 id。";
+            if (b.Action == "workflow" ? !ValidId(b.WorkflowId) : b.WorkflowId is not null) yield return "动作快捷键的 workflowId 无效。";
         }
     }
-    public static bool HasTarget(AppState state, ShortcutBinding b) => b.Action is not ("project" or "item") ||
+    public static bool HasTarget(AppState state, ShortcutBinding b) => b.Action == "workflow" ? (state.Actions ?? []).Any(a=>a.Id==b.WorkflowId && Services.ActionGraphValidator.Validate(a,state).Count==0) : b.Action is not ("project" or "item") ||
         state.Projects.Any(p => p.Id == b.ProjectId && (b.Action == "project" || p.Items.Any(i => i.Id == b.ItemId)));
     private static bool ValidId(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 200;
     private static Dictionary<string, uint> CreateKeys()

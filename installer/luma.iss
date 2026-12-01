@@ -174,12 +174,6 @@ begin
   Result := False;
   Exe := ExpandConstant('{app}\Luma.exe');
   try
-    { The switch was introduced in 0.2.0. Do not accidentally activate an older
-      copy that interprets unknown switches as a normal launch. }
-    if FileExists(Exe) and GetVersionNumbers(Exe, VersionMS, VersionLS) then
-      if VersionMS >= 2 then
-        if not Exec(Exe, '--shutdown', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-          Log('The scoped shutdown command could not be started.');
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Services := Locator.ConnectServer('', 'root\CIMV2');
     for Attempt := 1 to 40 do begin
@@ -193,6 +187,14 @@ begin
       if not Running then begin
         Result := True;
         Exit;
+      end;
+      { Start the scoped shutdown helper only for an installed process we actually found. }
+      if Attempt = 1 then begin
+        { Versions before 0.2.0 treated unknown switches as a normal launch. }
+        if FileExists(Exe) and GetVersionNumbers(Exe, VersionMS, VersionLS) then
+          if VersionMS >= 2 then
+            if not Exec(Exe, '--shutdown', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+              Log('The scoped shutdown command could not be started.');
       end;
       Sleep(250);
     end;

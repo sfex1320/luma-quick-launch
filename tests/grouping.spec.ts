@@ -25,7 +25,8 @@ async function attachHost(page: Page, failSave = false) {
     } };
   }, { initial, failSave });
   await page.goto('/?mode=native&section=projects');
-  await expect(page.getByRole('heading', { name: '快捷项与堆叠' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '快捷启动', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '管理快捷项', exact: true }).click();
 }
 
 test('settings combines software with a folder using CAS without launch, then splits in member order', async ({ page }) => {
@@ -56,7 +57,7 @@ test('a failed CAS blocks subsequent split without changing the visible group or
   await page.getByRole('button', { name: '合并到 资料', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('配置冲突');
   await page.getByRole('button', { name: '拆分 资料', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('重新载入');
+  await expect(page.locator('.toast[role="alert"]')).toContainText('重新载入');
   await expect(page.locator('.project-card')).toHaveCount(1);
   expect(await page.evaluate(() => (window as any).__calls.filter((call: any) => call.method === 'app.saveState'))).toHaveLength(1);
   expect(await page.evaluate(() => (window as any).__hostState)).toEqual(initial);

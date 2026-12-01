@@ -1,10 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
 import { defaults } from '../src/data';
+import { preferenceTab } from './settings-navigation';
 const base = { id: 'search', code: 'KeyA', ctrl: false, shift: false, alt: false, scope: 'panel', action: 'search' };
 const seed = { schemaVersion: 1, revision: 1, preferences: { ...defaults, autoHide: false, shortcuts: [base] }, projects: [{ id: 'p', name: '项目', description: '', color: 'mint', pinned: true, items: [{ id: 'i', name: '项目目录', path: 'C:\\Fixture', kind: 'folder' }] }] };
 async function preview(page: Page, shortcuts = [base]) {
   await page.addInitScript(state => { if (!localStorage.getItem('luma.state.v1')) localStorage.setItem('luma.state.v1', JSON.stringify(state)); }, { ...seed, preferences: { ...seed.preferences, shortcuts } });
-  await page.goto('/'); await expect(page.locator('.dock-project')).toBeVisible();
+  await page.goto('/?section=overview'); await expect(page.locator('.dock-project')).toBeVisible();
 }
 async function nativeFixture(page: Page) {
   await page.addInitScript(seed => {
@@ -33,7 +34,7 @@ async function nativeFixture(page: Page) {
   await page.goto('/?view=dock&mode=native'); await expect(page.locator('.dock-project')).toBeVisible(); await page.waitForTimeout(700);
 }
 test('record single and modifier shortcuts, duplicate detection, persistence and removal', async ({ page }) => {
-  await preview(page, []); await page.getByRole('button', { name: '快捷键', exact: true }).click();
+  await preview(page, []); await preferenceTab(page, '快捷键');
   const recorder = page.getByLabel('录制快捷键');
   await recorder.click(); await expect(recorder).toHaveValue('请按下快捷键…'); await recorder.press('a');
   await expect(recorder).toHaveValue('A'); await expect(page.getByLabel('快捷键生效范围')).toBeDisabled();
@@ -45,11 +46,14 @@ test('record single and modifier shortcuts, duplicate detection, persistence and
   await expect(recorder).toHaveValue('Ctrl + Shift + Alt + B'); await expect(page.getByLabel('快捷键生效范围')).toHaveValue('global');
   await page.getByRole('button', { name: '添加快捷键', exact: true }).click(); await expect(page.locator('.shortcut-binding')).toHaveCount(2);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('luma.state.v1')!).preferences.shortcuts.length)).toBe(2);
-  await page.reload(); await page.getByRole('button', { name: '快捷键', exact: true }).click(); await expect(page.locator('.shortcut-binding')).toHaveCount(2);
+  await page.reload(); await preferenceTab(page, '快捷键'); await expect(page.locator('.shortcut-binding')).toHaveCount(2);
   await page.getByRole('button', { name: '移除快捷键 A', exact: true }).click(); await expect(page.locator('.shortcut-binding')).toHaveCount(1);
 });
 test('single keys require panel focus and do not fire in search input or on repeat', async ({ page }) => {
   await preview(page); await page.locator('body').click({ position: { x: 5, y: 5 } }); await page.keyboard.press('a'); await expect(page.getByRole('dialog')).toHaveCount(0);
+  // Outside click now folds the preview; explicitly reveal before testing focused keys.
+  await expect(page.locator('.dock-wrap')).toHaveCount(0);
+  await page.getByRole('button',{name:'展开面板',exact:true}).click();
   await page.locator('.dock-container').focus(); await page.keyboard.press('a'); await expect(page.getByRole('dialog')).toBeVisible();
   const input = page.getByRole('dialog').locator('input').first(); await input.fill(''); await input.press('a'); await expect(input).toHaveValue('a');
 });
@@ -72,5 +76,5 @@ test('built-in search does not open a second dialog during modal keyboard naviga
   await preview(page); await page.getByRole('button', { name: '使用指南' }).click();
   const dialog = page.getByRole('dialog'); await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: '关闭对话框' }).focus(); await page.keyboard.press('Control+k');
-  await expect(page.getByRole('dialog')).toHaveCount(1); await expect(dialog).toContainText('一点小手势，大一点的专注');
+  await expect(page.getByRole('dialog')).toHaveCount(1); await expect(dialog.getByRole('heading',{name:'使用指南',exact:true})).toBeVisible();
 });

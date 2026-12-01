@@ -19,3 +19,14 @@ it('pending requests remain bounded across repeated committed state changes', as
   void loadSoftwareIcon('p', 'another', 'new-path', 64);
   expect(bridge.request).toHaveBeenCalledTimes(128);
 });
+
+it('uses separate saved IDs for project and action icons and sends no renderer paths', async () => {
+  bridge.request.mockResolvedValue({ dataUrl: null });
+  const { loadSoftwareIcon, loadActionTargetIcon } = await import('./software-icon-cache');
+  await loadSoftwareIcon('same', 'target', 'G:/Apps/Editor.exe', 32);
+  await loadActionTargetIcon('same', 'target', 'G:/Apps/Editor.exe', 32);
+  expect(bridge.request.mock.calls).toEqual([
+    ['shell.getIcon', { projectId: 'same', itemId: 'target', size: 32 }],
+    ['shell.getIcon', { actionId: 'same', targetId: 'target', size: 32 }],
+  ]);
+});

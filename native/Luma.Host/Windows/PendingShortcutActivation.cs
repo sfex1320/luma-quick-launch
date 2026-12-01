@@ -5,7 +5,11 @@ public sealed class PendingShortcutActivation
 {
     private ShortcutActivation? _pending;
     private long _deadline;
-    public void Request(ShortcutBinding binding,long serial,long now) { _pending=new(binding,serial);_deadline=now+5000; }
+    public void Request(ShortcutBinding binding,long serial,long now,bool coldStart=false)
+    {
+        _pending = new(binding, serial);
+        _deadline = now + (coldStart ? 30000 : 5000);
+    }
     public ShortcutActivation? Take(AppState state,bool ready,long now)
     {
         if(!ready) return null;

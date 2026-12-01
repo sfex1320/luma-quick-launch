@@ -1,5 +1,6 @@
 import { StateSchema, type AppState } from '../contracts';
 
+import { cleanReferences } from './actions';
 import { referenceKey as pathKey } from './urls';
 function uniqueId(preferred: string, used: Set<string>): string {
   let id = preferred;
@@ -21,7 +22,7 @@ export function mergeProjects(state: AppState, sourceId: string, targetId: strin
     paths.add(key); return true;
   }).map(item => ({ ...item, id: uniqueId(item.id, ids) }));
   if (target.items.length + additions.length > 200) throw new Error('组合后超过 200 个入口，本次未合并。');
-  return StateSchema.parse({ ...state, projects: state.projects.filter(p => p.id !== sourceId).map(p => p.id === targetId ? { ...p, items: [...p.items, ...additions] } : p) });
+  return StateSchema.parse(cleanReferences({ ...state, projects: state.projects.filter(p => p.id !== sourceId).map(p => p.id === targetId ? { ...p, items: [...p.items, ...additions] } : p) }));
 }
 
 /** Replace the group in place. A failed capacity/validation check leaves the input intact. */
@@ -31,8 +32,8 @@ export function ungroupProject(state: AppState, projectId: string): AppState {
   if (group.items.length === 1) return state;
   if (state.projects.length + group.items.length - 1 > 100) throw new Error('拆分后超过 100 个图标，本次未拆分。');
   const ids = new Set(state.projects.map(p => p.id));
-  const independent = group.items.map((item, index) => ({ ...group, id: index === 0 ? group.id : uniqueId(`${group.id}-${item.id}`, ids), name: item.name.slice(0, 60), description: index === 0 ? group.description : '', items: [item] }));
-  return StateSchema.parse({ ...state, projects: state.projects.flatMap(p => p.id === projectId ? independent : [p]) });
+  const independent = group.items.map((item, index) => ({ ...group, workflowId: index === 0 ? group.workflowId : undefined, id: index === 0 ? group.id : uniqueId(`${group.id}-${item.id}`, ids), name: item.name.slice(0, 60), description: index === 0 ? group.description : '', items: [item] }));
+  return StateSchema.parse(cleanReferences({ ...state, projects: state.projects.flatMap(p => p.id === projectId ? independent : [p]) }));
 }
 
 export function reorderProject(state: AppState, sourceId: string, targetId: string, after = false): AppState {
@@ -57,12 +58,12 @@ export function moveReference(state: AppState, sourceId: string, itemId: string,
     projects = projects.map(p => p.id !== targetId || p.items.some(i => pathKey(i.path) === pathKey(item.path)) ? p : { ...p, items: [...p.items, { ...item, id: uniqueId(item.id, new Set(p.items.map(i => i.id))) }] });
   } else {
     if (!remaining.length) return state;
-    const independent = { ...source, id: uniqueId(`${source.id}-${item.id}`, new Set(projects.map(p => p.id))), name: item.name.slice(0, 60), description: '', items: [item] };
+    const independent = { ...source, workflowId: undefined, id: uniqueId(`${source.id}-${item.id}`, new Set(projects.map(p => p.id))), name: item.name.slice(0, 60), description: '', items: [item] };
     projects.splice(projects.findIndex(p => p.id === sourceId) + 1, 0, independent);
   }
-  return StateSchema.parse({ ...state, projects });
+  return StateSchema.parse(cleanReferences({ ...state, projects }));
 }
 
 export function removeReference(state: AppState, projectId: string, itemId?: string): AppState {
-  return { ...state, projects: state.projects.flatMap(p => p.id !== projectId ? [p] : itemId && p.items.some(i => i.id !== itemId) ? [{ ...p, items: p.items.filter(i => i.id !== itemId) }] : []) };
+  return cleanReferences({ ...state, projects: state.projects.flatMap(p => p.id !== projectId ? [p] : itemId && p.items.some(i => i.id !== itemId) ? [{ ...p, items: p.items.filter(i => i.id !== itemId) }] : []) });
 }

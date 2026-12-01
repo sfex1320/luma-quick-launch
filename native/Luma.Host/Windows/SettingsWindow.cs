@@ -19,6 +19,8 @@ public sealed class SettingsWindow : Window, IHostClient
     private readonly WebViewReliability _reliability;
     private IntPtr _hwnd;
     private string _section;
+    private long _sessionGeneration;
+    public long SessionGeneration => Interlocked.Read(ref _sessionGeneration);
 
     public string ClientId => ClientIdValue;
     public IntPtr WindowHandle => _hwnd;
@@ -29,15 +31,15 @@ public sealed class SettingsWindow : Window, IHostClient
         _router = router;
         _section = section;
         _web = null!; // 占位，构造下方赋值
-        var initial = SectionUrl(section);
+
         Title = Environment.GetEnvironmentVariable("LUMA_TEST_SESSION") == "soak"
             ? "Luma 设置 · 后台测试副本（独立配置）" : "Luma 设置";
         Width = 1180;
         Height = 780;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ShowInTaskbar = true;
-        // Same topmost reason as the search window: the resident dock floats above normal windows.
-        Topmost = true;
+        // The settings editor participates in normal desktop focus and stacking.
+        Topmost = false;
 
         var web = new WebView2();
         _web = web;
@@ -47,7 +49,7 @@ public sealed class SettingsWindow : Window, IHostClient
             Log.Error(message);
             MessageBox.Show(message, "Luma WebView2", MessageBoxButton.OK, MessageBoxImage.Error);
             Close();
-        });
+        },()=>Interlocked.Increment(ref _sessionGeneration));
         Content = web;
         StateChanged += (_, _) =>
         {
@@ -73,6 +75,7 @@ public sealed class SettingsWindow : Window, IHostClient
             core.SetVirtualHostNameToFolderMapping("luma.local", App.DistDirectory, CoreWebView2HostResourceAccessKind.Allow);
             core.NavigationStarting += (_, args) =>
             {
+                Interlocked.Increment(ref _sessionGeneration);
                 if (!args.Uri.StartsWith("https://luma.local/", StringComparison.Ordinal))
                 {
                     Log.Warn($"管理窗拒绝导航：{args.Uri}");
@@ -102,6 +105,7 @@ public sealed class SettingsWindow : Window, IHostClient
                 catch (Exception ex) { Log.Error($"管理窗消息处理失败: {ex.Message}"); }
             };
             router.Attach(this);
+            var initial = SectionUrl(_section);
             core.Navigate(initial);
             Log.Info($"管理窗 WebView2 就绪，加载 {initial}");
         };
@@ -109,7 +113,7 @@ public sealed class SettingsWindow : Window, IHostClient
     }
 
     public static string SectionUrl(string section) =>
-        section is "appearance" or "search" or "shortcuts" ? $"https://luma.local/index.html?mode=native&section={section}" : "https://luma.local/index.html?mode=native&section=projects";
+        section is "appearance" or "search" or "shortcuts" or "history" or "actions" or "opening" or "desktop" ? $"https://luma.local/index.html?mode=native&section={section}" : "https://luma.local/index.html?mode=native&section=projects";
 
     protected override void OnSourceInitialized(EventArgs e)
     {

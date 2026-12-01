@@ -1,3 +1,4 @@
+import type { Methods } from '../contracts';
 import { nativeMode, request, subscribeCommittedState } from '../bridge';
 
 type Entry = { task: Promise<string | null>; settled: boolean; expires: number; dataUrl: string | null };
@@ -15,9 +16,21 @@ subscribeCommittedState(() => {
   listeners.forEach(listener => listener());
 });
 
-export function loadSoftwareIcon(projectId: string, itemId: string, pathKey: string, size: 32 | 48 | 64 | 96): Promise<string | null> {
+type IconRequest = Methods['shell.getIcon']['params'];
+type IconSource = { projectId: string; itemId: string } | { actionId: string; targetId: string };
+type IconSize = NonNullable<IconRequest['size']>;
+
+export function loadSoftwareIcon(projectId: string, itemId: string, pathKey: string, size: IconSize) {
+  return loadSavedIcon({ projectId, itemId }, pathKey, size);
+}
+
+export function loadActionTargetIcon(actionId: string, targetId: string, pathKey: string, size: IconSize) {
+  return loadSavedIcon({ actionId, targetId }, pathKey, size);
+}
+
+function loadSavedIcon(ref: IconSource, pathKey: string, size: IconSize): Promise<string | null> {
   if (!nativeMode) return Promise.resolve(null);
-  const key = JSON.stringify([projectId, itemId, pathKey, size, epoch]);
+  const key = JSON.stringify([ref, pathKey, size, epoch]);
   const existing = cache.get(key);
   if (existing && (!existing.settled || existing.expires > Date.now())) return existing.task;
   cache.delete(key);
@@ -27,7 +40,7 @@ export function loadSoftwareIcon(projectId: string, itemId: string, pathKey: str
     cache.delete(oldest[0]);
   }
   const entry: Entry = { task: Promise.resolve(null), settled: false, expires: Infinity, dataUrl: null };
-  entry.task = request('shell.getIcon', { projectId, itemId, size }).then(result => result.dataUrl).catch(() => null).then(dataUrl => {
+  entry.task = request('shell.getIcon', { ...ref, size }).then(result => result.dataUrl).catch(() => null).then(dataUrl => {
     entry.settled = true; entry.dataUrl = dataUrl; entry.expires = Date.now() + (dataUrl ? 300000 : 5000);
     let total = [...cache.values()].reduce((sum, value) => sum + (value.dataUrl?.length ?? 0), 0);
     for (const [oldKey, old] of cache) {

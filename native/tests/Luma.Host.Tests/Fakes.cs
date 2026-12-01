@@ -34,11 +34,16 @@ public sealed class FakeWindows : IWindowHost
 {
     public List<(bool Expanded, Rect[] Rects, bool Interacting, long? VisibilityId)> Syncs { get; } = new();
     public List<string> Settings { get; } = new();
+    public List<string> SearchActions { get; } = new();
+    public bool SearchActionResult { get; set; } = true;
     public int ShowDockCalls;
+    public List<(bool Eligible, long? VisibilityId)> IdleReleaseReports { get; } = new();
+    public void SetDockIdleRelease(bool eligible, long? visibilityId) => IdleReleaseReports.Add((eligible, visibilityId));
     public void SyncDock(bool expanded, Rect[] rects, bool interacting = false, long? visibilityId = null) => Syncs.Add((expanded, rects, interacting, visibilityId));
     public void OpenSettings(string section) => Settings.Add(section);
     public IntPtr SettingsOwnerHandle => IntPtr.Zero;
     public void ShowDock() => ShowDockCalls++;
+    public bool SearchWindowAction(string action) { SearchActions.Add(action); return SearchActionResult; }
 }
 
 public sealed class FakeShell : IShellExecutor

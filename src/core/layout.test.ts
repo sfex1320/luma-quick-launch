@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { computeLayout } from './layout';
+import { computeLayout, compactSurfaceHeight } from './layout';
+describe('native dock paint surface', () => {
+  it('leaves room below the panel without reserving the entire monitor viewport', () => {
+    expect(compactSurfaceHeight(88, 108, 0, 0)).toBe(160);
+  });
+  it('gives clipped history rows their natural height up to the original 360px limit', () => {
+    expect(compactSurfaceHeight(88, 180, 76, 180)).toBe(416);
+    expect(compactSurfaceHeight(88, 180, 76, 900)).toBe(512);
+  });
+});
 describe('adaptive layout', () => {
   it('keeps user preferred size on a roomy display', () => {
     const r = computeLayout(640, 88, 40, 1200, 1);
@@ -31,5 +40,11 @@ describe('adaptive layout', () => {
     const narrow = computeLayout(320, 88, 40, 700, 1, 136, 30);
     expect(narrow.width).toBe(676);
     expect(narrow.capacity).toBe(7);
+  });
+  it('reserves compact desktop controls and one usable launcher in compact view',()=>{
+    const compact=computeLayout(320,88,40,340,1,155,5);
+    expect(compact.width-32-155).toBeGreaterThanOrEqual(compact.cell);
+    const wide=computeLayout(640,88,40,1440,1,173,5);
+    expect(wide.width).toBe(640);expect(wide.capacity).toBe(6);
   });
 });

@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { initialState } from '../data';
-import { fingerprint, reconcile } from './workspaceSync';
+import { fingerprint, reconcile, confirmsMutation } from './workspaceSync';
 describe('multi-window state reconciliation', () => {
+  it('confirms a committed mutation despite independent remote changes, not absent or superseded edits',()=>{
+    const base=structuredClone(initialState),intended=structuredClone(base);
+    intended.projects[0].name='已提交';
+    const remote=structuredClone(intended);remote.revision++;remote.preferences.width=700;
+    expect(confirmsMutation(base,intended,remote)).toBe(true);
+    expect(confirmsMutation(base,intended,base)).toBe(false);
+    remote.projects[0].name='已被替换';expect(confirmsMutation(base,intended,remote)).toBe(false);
+  });
+  it('treats removed optional bindings as the same JSON persisted by native',()=>{
+    expect(fingerprint({workflowId:undefined,preferences:{historyEnabled:false,shortcuts:undefined}})).toBe(fingerprint({preferences:{historyEnabled:false}}));
+  });
   it('compares content independent of property order', () => {
     expect(fingerprint({ a: 1, b: 2, revision: 0 })).toBe(fingerprint({ revision: 3, b: 2, a: 1 }));
   });

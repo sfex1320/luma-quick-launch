@@ -1,0 +1,5 @@
+.action-symbol,.action-symbol-fallback,.action-symbol-badge{display:inline-grid;place-items:center;flex:none}
+.action-symbol{position:relative;vertical-align:middle}
+.action-symbol-fallback{border-radius:25%;background:var(--soft,#e8ece8);color:var(--ink-soft,#456655)}
+.action-symbol-badge{position:absolute;right:-2px;bottom:-2px;box-sizing:border-box;color:white;background:#39694f;border:1px solid var(--card,#fff);border-radius:35%;pointer-events:none}
+.action-symbol-badge svg{display:block;stroke-width:2.2}

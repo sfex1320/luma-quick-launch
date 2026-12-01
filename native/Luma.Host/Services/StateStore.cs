@@ -214,6 +214,7 @@ public sealed class StateStore
         SchemaVersion = state.SchemaVersion,
         Revision = revision,
         Projects = state.Projects,
+        Actions = state.Actions,
         Preferences = state.Preferences,
     };
 }

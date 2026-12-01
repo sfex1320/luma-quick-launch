@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { defaults } from '../src/data';
+import { preferenceTab } from './settings-navigation';
 
 async function setup(page: Page, update: { fail?: string; hasUpdate?: boolean }) {
   await page.addInitScript(({ update, preferences }) => {
@@ -20,7 +21,7 @@ async function setup(page: Page, update: { fail?: string; hasUpdate?: boolean })
     } };
   }, { update, preferences: defaults });
   await page.goto('/?mode=native');
-  await page.getByRole('button', { name: '设置与备份', exact: true }).click();
+  await preferenceTab(page, '系统与备份');
 }
 const calls = (page: Page, method: string) => page.evaluate(method => (window as any).__calls.filter((entry: any) => entry.method === method), method);
 
@@ -44,7 +45,7 @@ test('up to date state and unreachable releases show honest states without apply
   await card.getByRole('button', { name: '检查更新', exact: true }).click();
   await expect(card).toContainText('已是最新');
   await page.reload();
-  await page.getByRole('button', { name: '设置与备份', exact: true }).click();
+  await preferenceTab(page, '系统与备份');
   await card.getByRole('button', { name: '检查更新', exact: true }).click();
   await expect(card).toContainText('已是最新');
   expect(await calls(page, 'update.apply')).toHaveLength(0);

@@ -2,7 +2,7 @@ import { StateSchema, type AppState } from '../contracts';
 
 export function fingerprint(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(fingerprint).join(',')}]`;
-  if (value && typeof value === 'object') return `{${Object.entries(value).filter(([key]) => key !== 'revision').sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${fingerprint(child)}`).join(',')}}`;
+  if (value && typeof value === 'object') return `{${Object.entries(value).filter(([key, child]) => key !== 'revision' && child !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => `${JSON.stringify(key)}:${fingerprint(child)}`).join(',')}}`;
   return JSON.stringify(value);
 }
 /** Merge independent fields; conflicting edits never silently overwrite the other window. */
@@ -20,4 +20,10 @@ export function reconcile(base: AppState, local: AppState, remote: AppState): Ap
     throw new Error('同一入口已在另一窗口编辑，请重新载入后再调整；未覆盖另一窗口的配置。');
   };
   return StateSchema.parse({ ...merge(base, local, remote), revision: remote.revision });
+}
+
+/** The intended delta is already committed when replaying it adds nothing to remote. */
+export function confirmsMutation(base: AppState, intended: AppState, remote: AppState): boolean {
+  try { return fingerprint(reconcile(base, intended, remote)) === fingerprint(remote); }
+  catch { return false; }
 }

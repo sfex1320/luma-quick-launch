@@ -1,6 +1,15 @@
 export const SAVED_ENTRY_MIME = 'application/x-luma-entry';
 export const FILE_ENTRY_MIME = 'application/x-luma-real-entry';
 export type TransferOperation = 'copy' | 'move' | 'link';
+/** File operations require an explicit modifier; a bare drop adds a shortcut reference. */
+export function hasTransferModifier(keys: { altKey: boolean; shiftKey: boolean; ctrlKey?: boolean }): boolean {
+  return !!(keys.altKey || keys.shiftKey || keys.ctrlKey);
+}
+/** A bare drop is a reference import: show a link cursor when the source allows it, else copy.
+ *  Setting an effect outside the source's mask suppresses the drop entirely. */
+export function referenceDropEffect(effectAllowed: string): 'link' | 'copy' {
+  return /^(copy|copyMove)$/.test(effectAllowed) ? 'copy' : 'link';
+}
 export function transferOperation(keys: { altKey: boolean; shiftKey: boolean; ctrlKey?: boolean }): TransferOperation {
   return keys.altKey ? 'link' : keys.shiftKey ? 'move' : 'copy';
 }

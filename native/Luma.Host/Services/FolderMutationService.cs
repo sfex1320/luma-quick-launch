@@ -20,8 +20,18 @@ public sealed partial class FolderMutationService
     private static readonly SemaphoreSlim Workers = new(2, 2);
     private readonly FolderService _folders;
     private readonly TimeSpan _timeout;
+    public event Action<string, string, string?, bool>? DiskChanged;
     public FolderMutationService(FolderService folders, TimeSpan? timeout = null)
     { _folders = folders; _timeout = timeout ?? TimeSpan.FromSeconds(4); }
+
+    private void NotifyDiskChanged(string change, string path, string? oldPath, bool isDirectory)
+    {
+        foreach (Action<string, string, string?, bool> listener in DiskChanged?.GetInvocationList() ?? [])
+        {
+            try { listener(change, path, oldPath, isDirectory); }
+            catch (Exception ex) { Log.Warn($"目录变更记录失败：{ex.Message}"); }
+        }
+    }
 
     public Task<string> GetPathAsync(string client, string project, string item, string entryId) => Run(deadline =>
     {
@@ -49,6 +59,7 @@ public sealed partial class FolderMutationService
             deadline.StartCommit();
             CreateChildDirectory(parent.Handle, name);
             _folders.InvalidateMutationRoots(folder.Root);
+            NotifyDiskChanged("created", target, null, true);
             return new FolderMutationResult(1, true);
         });
     }
@@ -72,6 +83,7 @@ public sealed partial class FolderMutationService
             deadline.StartCommit();
             RenameHandle(source.Handle, parentHandle.Handle, name);
             _folders.InvalidateMutationRoots(entry.Root);
+            NotifyDiskChanged("renamed", target, entry.Path, entry.Directory);
             return new FolderMutationResult(1, true);
         });
     }
@@ -125,7 +137,11 @@ public sealed partial class FolderMutationService
             }
             finally
             {
-                if (changed > 0) _folders.InvalidateMutationRoots(sources.Select(s => s.Root).Append(target.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+                if (changed > 0)
+                {
+                    _folders.InvalidateMutationRoots(sources.Select(s => s.Root).Append(target.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+                    for (var i = 0; i < changed; i++) NotifyDiskChanged("moved", destinations[i], sources[i].Path, sources[i].Directory);
+                }
             }
         });
     }

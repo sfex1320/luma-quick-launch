@@ -17,7 +17,7 @@ public struct OlePoint { public int X, Y; }
 
 /// <summary>Reveal-only OLE target. Never reads paths, accepts a drop, or launches anything.</summary>
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-internal sealed class OleFileDropTarget(Action reveal) : IOleDropTarget
+internal sealed class OleFileDropTarget(Action reveal,Func<IDataObject,bool>? actionReference=null) : IOleDropTarget
 {
     public int DragEnter(IDataObject data, uint keyState, OlePoint point, ref uint effect)
     {
@@ -26,7 +26,7 @@ internal sealed class OleFileDropTarget(Action reveal) : IOleDropTarget
         {
             var format = new FORMATETC
             { cfFormat = 15 /* CF_HDROP */, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = -1, tymed = TYMED.TYMED_HGLOBAL };
-            if (data.QueryGetData(ref format) == 0) reveal();
+            if (data.QueryGetData(ref format) == 0 || actionReference?.Invoke(data)==true) reveal();
         }
         catch (Exception ex) { Log.Warn($"热区 OLE 拖入检查失败: {ex.Message}"); }
         return 0;

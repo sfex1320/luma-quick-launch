@@ -24,6 +24,28 @@ public class ShellIconServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task IdenticalIdsInProjectAndActionResolveIndependentSavedPaths()
+    {
+        var state = TestStates.OneProject("p", @"G:\project.exe");
+        state.Projects[0].Items[0].Kind = "app";
+        state.Actions = [new ActionDefinition
+        {
+            Id = "p", Name = "编辑软件",
+            CustomTargets = [new LaunchItem { Id = "main", Name = "项目动作目标", Kind = "app", Path = @"G:\action.exe" }],
+            Nodes = [new ActionNode { Id = "s", Kind = "start" }, new ActionNode { Id = "e", Kind = "end" }],
+            Edges = [new ActionEdge { Id = "se", Source = "s", Target = "e" }]
+        }];
+        Assert.Equal(SaveOutcome.Saved, _store.Save(state, _store.Current.Revision).Outcome);
+        var paths = new List<string>();
+        var service = new ShellIconService(_store, (path, _) => { paths.Add(path); return Png; });
+        Assert.Equal(Png, await service.GetAsync("p", "main"));
+        var reference = new SavedTarget { ActionId = "p", TargetId = "main" };
+        Assert.Equal(Png, await service.GetAsync(reference));
+        Assert.Equal(Png, await service.GetAsync(reference));
+        Assert.Equal(new[] { @"G:\project.exe", @"G:\action.exe" }, paths);
+    }
+
+    [Fact]
     public async Task CoalescesDuplicateReadsAndInvalidatesAfterSavedPathChanges()
     {
         Save(@"C:\one.exe");

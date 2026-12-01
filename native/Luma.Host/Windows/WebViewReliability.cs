@@ -20,6 +20,7 @@ public sealed class LatestStateMessageBuffer
 {
     private readonly object _gate = new();
     private string? _latest;
+    public bool HasPending { get { lock (_gate) return _latest is not null; } }
 
     public bool TryDefer(string json)
     {
@@ -103,13 +104,18 @@ public sealed class WebViewReliability : IDisposable
 
     public bool IsInactiveDesired => !_activity.ActiveDesired;
 
-    public async Task SuspendAsync()
+    public void MarkInactive()
     {
         _activity.RequestInactive();
+        if (!_disposed) _web.Visibility = Visibility.Collapsed;
+    }
+
+    public async Task SuspendAsync()
+    {
+        MarkInactive();
         if (_disposed || _core is null) return;
         // WebView2 only suspends an inactive controller. WPF minimization/empty HWND regions do not
         // reliably update CoreWebView2Controller.IsVisible, so remove the child visual explicitly.
-        _web.Visibility = Visibility.Collapsed;
         if (_suspendPending) return;
         try { if (_core.IsSuspended) return; }
         catch (Exception ex) { Log.Warn($"{_name} WebView 读取暂停状态失败: {ex.Message}"); return; }

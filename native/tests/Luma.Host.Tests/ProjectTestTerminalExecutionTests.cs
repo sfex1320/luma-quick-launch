@@ -33,7 +33,7 @@ public class ProjectTestTerminalExecutionTests
         // Harmless local recorder only: no Cargo, npm, project source or network access.
         await File.WriteAllTextAsync(tool, "@echo off\r\n> \"environment.txt\" echo CARGO_NET_OFFLINE=%CARGO_NET_OFFLINE%\r\n" +
             string.Concat(inherited.Keys.Select(key => $">> \"environment.txt\" echo {key}=%{key}%\r\n")) +
-            ">> \"environment.txt\" echo ARGS=%*\r\n>> \"environment.txt\" echo CWD=\"%CD%\"\r\nexit /b 0\r\n");
+            ">> \"environment.txt\" echo ARGS=%*\r\n\"%ComSpec%\" /d /u /c cd > \"cwd.txt\"\r\nexit /b 0\r\n");
         using var process = new Process();
         var started = false;
         try
@@ -64,7 +64,8 @@ public class ProjectTestTerminalExecutionTests
             foreach (var (key, value) in inherited)
                 Assert.Equal(branch == "test" && offline.TryGetValue(key, out var forced) ? forced : value, observed[key]);
             Assert.Equal("run tauri dev", observed["ARGS"]);
-            Assert.Equal("\"" + directory + "\"", observed["CWD"], StringComparer.OrdinalIgnoreCase);
+            var cwd = await File.ReadAllTextAsync(Path.Combine(directory, "cwd.txt"), System.Text.Encoding.Unicode);
+            Assert.Equal(directory, cwd.TrimEnd('\r', '\n'), StringComparer.OrdinalIgnoreCase);
         }
         finally
         {

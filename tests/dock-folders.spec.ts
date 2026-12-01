@@ -266,7 +266,7 @@ test('mixed groups include the first entry, browse folder members and launch a s
   expect(await calls(page, 'shell.openItem')).toHaveLength(0);
   await page.locator('.group-entry-row .stack-item[data-item-id="editor-member"]').click();
   await expect.poll(() => calls(page, 'shell.openItem')).toHaveLength(1);
-  expect((await calls(page, 'shell.openItem'))[0].params).toEqual({ projectId: 'directory', itemId: 'editor-member' });
+  expect((await calls(page, 'shell.openItem'))[0].params).toEqual({ projectId: 'directory', itemId: 'editor-member', original: true });
   await expect(page.locator('.stack-panel')).toHaveCount(0);
   expect(await calls(page, 'folder.open')).toHaveLength(0);
   expect(await calls(page, 'app.saveState')).toHaveLength(0);
@@ -338,7 +338,7 @@ for (const fromMore of [true, false]) {
   });
 }
 
-for (const [width, expectedWidth] of [[320, 376], [640, 640], [1000, 1000]]) test(`toolbar remains right-aligned and directory tiles stay fixed at dock width ${width}`, async ({ page }) => {
+for (const [width, expectedWidth] of [[320, 452], [640, 640], [1000, 1000]]) test(`toolbar remains right-aligned and directory tiles stay fixed at dock width ${width}`, async ({ page }) => {
   const seed = structuredClone(initial); seed.preferences.width = width;
   await attachHost(page, seed);
   const alignment = await page.evaluate(() => {
@@ -346,7 +346,7 @@ for (const [width, expectedWidth] of [[320, 376], [640, 640], [1000, 1000]]) tes
     const tools = document.querySelector('.dock-tools')!.getBoundingClientRect();
     return { right: dock.right - tools.right, tools: tools.width, dock: dock.width };
   });
-  expect(alignment.right).toBeCloseTo(17, 0); expect(alignment.tools).toBe(126); expect(alignment.dock).toBe(expectedWidth);
+  expect(alignment.right).toBeCloseTo(17, 0); expect(alignment.tools).toBe(202); expect(alignment.dock).toBe(expectedWidth);
   await page.getByRole('button', { name: '打开 电梯贴 主目录，长按展开堆叠', exact: true }).press('ArrowDown');
   await expect(page.locator('.directory-row')).toHaveCount(3);
   const boxes = await page.locator('.directory-row').evaluateAll(elements => elements.map(el => { const b = el.getBoundingClientRect(); return { width:b.width,height:b.height }; }));
@@ -363,7 +363,7 @@ test('dock grows for pinned top-level projects', async ({ page }) => {
     items: [{ ...many.projects[0].items[0], id: `item-${index}` }],
   }));
   await attachHost(page, many);
-  await expect(page.locator('.dock')).toHaveCSS('width', '592px');
+  await expect(page.locator('.dock')).toHaveCSS('width', '668px');
   await expect(page.getByRole('button', { name: '更多项目', exact: true })).toHaveCount(0);
 });
 
@@ -395,7 +395,7 @@ test('removing a top-level project uses one FLIP width animation and bounded nat
   const seed = structuredClone(initial);
   seed.preferences.width = 320;
   await attachHost(page, seed);
-  await expect(page.locator('.dock')).toHaveCSS('width', '376px');
+  await expect(page.locator('.dock')).toHaveCSS('width', '452px');
   await page.getByRole('button', { name: '整理图标', exact: true }).click();
   const source = projectButton(page, '编辑器');
   const target = page.locator('.dock-slot[data-drop-project="paint"]');
@@ -404,7 +404,7 @@ test('removing a top-level project uses one FLIP width animation and bounded nat
   await page.mouse.move(destination.x, destination.y, { steps: 8 });
   await page.evaluate(() => { (window as any).__calls = []; });
   await page.mouse.up();
-  await expect(page.locator('.dock')).toHaveCSS('width', '320px');
+  await expect(page.locator('.dock')).toHaveCSS('width', '380px');
   await expect.poll(() => page.locator('.dock').evaluate(el => el.getAnimations().some(animation => Number(animation.effect?.getTiming().duration) === 220))).toBe(true);
   await expect.poll(() => page.locator('.dock').evaluate(el => el.getAnimations().every(animation => animation.playState === 'finished'))).toBe(true);
   const syncs = await calls(page, 'window.sync');
@@ -428,7 +428,7 @@ test('reduced motion applies an adaptive width change without a FLIP animation',
   const destination = await center(page.locator('.dock-slot[data-drop-project="paint"]'));
   await page.mouse.move(destination.x, destination.y, { steps: 8 });
   await page.mouse.up();
-  await expect(page.locator('.dock')).toHaveCSS('width', '320px');
+  await expect(page.locator('.dock')).toHaveCSS('width', '380px');
   expect(await page.locator('.dock').evaluate(el => el.getAnimations().some(animation => Number(animation.effect?.getTiming().duration) === 220))).toBe(false);
 });
 

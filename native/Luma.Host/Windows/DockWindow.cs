@@ -23,6 +23,8 @@ public sealed class DockWindow : Window, IHostClient
     private readonly BackdropService _backdrop;
     private readonly WebView2 _web;
     private readonly WebViewReliability _reliability;
+    private readonly System.Windows.Threading.DispatcherTimer _suspendTimer = new()
+    { Interval = TimeSpan.FromSeconds(2) };
     private readonly LatestStateMessageBuffer _deferredState = new();
     private IntPtr _hwnd;
     private HwndSource? _source;
@@ -31,17 +33,29 @@ public sealed class DockWindow : Window, IHostClient
     private bool _visibleToUser;
     private bool _reloadingRenderer;
     private bool _activationRequested;
+    private long _sessionGeneration;
     private double _cssPixelScale;
+    private Rect _workArea = Rect.Empty;
+    private double _monitorScale = 1;
+    private double? _surfaceHeightCss;
+    private int _surfaceHeightPixels;
+    private double _appliedScale, _appliedRadius;
+    private bool _regionHasContent;
+    private int _pendingMessages;
     private IReadOnlyList<Rect> _rectsDip = Array.Empty<Rect>();
 
     public string ClientId => ClientIdValue;
+    public long SessionGeneration => Interlocked.Read(ref _sessionGeneration);
     public IntPtr WindowHandle => _hwnd;
     public bool IsExpanded => _expanded;
     public bool HasShortcutFocus => _visibleToUser && _expanded && Win32.GetForegroundWindow() == _hwnd;
     public bool IsInteracting { get; private set; }
+    public bool OutsideClickProtected { get; private set; }
     public IReadOnlyList<Rect> CurrentRects => _rectsDip;
     public bool HasSynced { get; private set; }
+    public bool HasPendingWork => _pendingMessages > 0 || _deferredState.HasPending;
     public event Action? LayoutReady;
+    public event Action? WorkFinished;
     public event Action? PixelScaleChanged;
     /// <summary>Renderer reload loses DOM visibility state; App must close the current native gesture before reload.</summary>
     public event Action? RendererReloading;
@@ -78,12 +92,12 @@ public sealed class DockWindow : Window, IHostClient
             MessageBox.Show(message, "Luma WebView2", MessageBoxButton.OK, MessageBoxImage.Error);
             if (Application.Current is App app) app.RequestShutdown("dock-webview-fatal", 1);
             else Application.Current.Shutdown(1);
-        }, () =>
+        }, BeginRendererReload);
+        _suspendTimer.Tick += (_, _) =>
         {
-            _reloadingRenderer = true;
-            HasSynced = false;
-            RendererReloading?.Invoke();
-        });
+            _suspendTimer.Stop();
+            if (!_visibleToUser && !_activationRequested && !_reloadingRenderer) _ = _reliability.SuspendAsync();
+        };
         _web.CoreWebView2InitializationCompleted += OnCoreWebView2Ready;
         _ = _web.EnsureCoreWebView2Async(environment);
         // 立即创建原生句柄但不显示：WebView2 初始化、DWM 扩展帧与命中区域都依赖 HWND。
@@ -146,18 +160,35 @@ public sealed class DockWindow : Window, IHostClient
     /// <summary>只允许可信虚拟域导航；阻止第三方来源、非 https 与 file://。</summary>
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        if (!e.Uri.StartsWith("https://luma.local/", StringComparison.Ordinal))
+        if (!BeginNavigation(e.Uri)) e.Cancel = true;
+    }
+
+    private bool BeginNavigation(string uri)
+    {
+        Interlocked.Increment(ref _sessionGeneration);
+        if (!uri.StartsWith("https://luma.local/", StringComparison.Ordinal))
         {
-            Log.Warn($"浮岛拒绝导航：{e.Uri}");
-            e.Cancel = true;
+            Log.Warn($"浮岛拒绝导航：{uri}");
+            return false;
         }
+        return true;
+    }
+
+    private void BeginRendererReload()
+    {
+        Interlocked.Increment(ref _sessionGeneration);
+        _reloadingRenderer = true;
+        HasSynced = false;
+        RendererReloading?.Invoke();
     }
 
     private async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        _pendingMessages++;
         try
         {
             if (_messages.IsClosed) return;
+            var generation = SessionGeneration;
             var source = e.Source ?? "";
             if (!source.StartsWith("https://luma.local/", StringComparison.Ordinal))
             {
@@ -167,20 +198,26 @@ public sealed class DockWindow : Window, IHostClient
             var json = e.WebMessageAsJson;
             if (string.IsNullOrEmpty(json)) return;
             var paths = WebMessageFiles.ExtractPaths(e.AdditionalObjects);
-            await _messages.DispatchAsync(json, async () =>
+            await _messages.DispatchAsync(json, async reportedScale =>
             {
-                // RasterizationScale 包含系统文字缩放，CSS px 不等于 WPF DIP。
-                // 仅在前端布局上报时读取，没有常驻轮询，也不扩展协议字段。
-                var raw = await _web.ExecuteScriptAsync("window.devicePixelRatio");
-                if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var scale)
-                    && double.IsFinite(scale) && scale > 0 && scale != _cssPixelScale)
+                // A new client measures DPR at the same time as its CSS rectangles. Only
+                // older clients need a separate renderer round trip before applying them.
+                var scale = reportedScale.GetValueOrDefault();
+                if (reportedScale is null)
+                {
+                    var raw = await _web.ExecuteScriptAsync("window.devicePixelRatio");
+                    if (!double.TryParse(raw, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out scale)) return;
+                }
+                if (SessionGeneration == generation && double.IsFinite(scale) && scale > 0 && scale != _cssPixelScale)
                 {
                     _cssPixelScale = scale;
                     PixelScaleChanged?.Invoke();
                 }
-            }, () => _router.HandleMessage(this, json, paths));
+            }, () => _router.HandleMessage(this, json, paths), () => SessionGeneration == generation);
         }
         catch (Exception ex) { Log.Error($"浮岛消息处理失败: {ex.Message}"); }
+        finally { if (--_pendingMessages == 0) WorkFinished?.Invoke(); }
     }
 
     #region IHostClient
@@ -189,7 +226,7 @@ public sealed class DockWindow : Window, IHostClient
     {
         if (_reliability.IsInactiveDesired && _deferredState.TryDefer(json))
         {
-            Log.Info("浮岛暂停期间合并待同步状态");
+            if (Log.Detailed) Log.Info("浮岛暂停期间合并待同步状态");
             return;
         }
         Dispatcher.BeginInvoke(() =>
@@ -197,7 +234,7 @@ public sealed class DockWindow : Window, IHostClient
             if (_messages.IsClosed) return;
             if (_reliability.IsInactiveDesired && _deferredState.TryDefer(json))
             {
-                Log.Info("浮岛暂停期间合并待同步状态");
+                if (Log.Detailed) Log.Info("浮岛暂停期间合并待同步状态");
                 return;
             }
             try { _web.CoreWebView2?.PostWebMessageAsJson(json); }
@@ -226,27 +263,44 @@ public sealed class DockWindow : Window, IHostClient
 
     /// <summary>window.sync 应用：rects 为 WebView 客户区 CSS px，按 WebView 实际 devicePixelRatio 换算。
     /// 未唤出（用户不可见）时不应用命中区域，保证顶边热区不被面板区域遮挡。</summary>
-    public void ApplySync(bool expanded, IReadOnlyList<Rect> rectsDip, bool interacting = false)
+    public void ApplySync(bool expanded, IReadOnlyList<Rect> rectsDip, bool interacting = false, bool outsideClickProtected = false)
     {
+        var rectsChanged = !_rectsDip.SequenceEqual(rectsDip);
         _expanded = expanded;
         IsInteracting = expanded && interacting;
+        OutsideClickProtected = expanded && outsideClickProtected;
         _rectsDip = rectsDip;
-        RefreshRegion();
-        Log.Info($"window.sync 应用 expanded={expanded} rects={rectsDip.Count} visibleToUser={_visibleToUser} cssScale={CssPixelScale:0.##}");
+        RefreshRegion(rectsChanged);
+        if (Log.Detailed) Log.Info($"window.sync 应用 expanded={expanded} rects={rectsDip.Count} visibleToUser={_visibleToUser} cssScale={CssPixelScale:0.##}");
         if (!HasSynced) { HasSynced = true; LayoutReady?.Invoke(); }
         // Suspending before this first accepted sync can deadlock readiness: a suspended document
         // cannot send the layout that App requires before reveal.
-        if (!_visibleToUser && !expanded && !_reloadingRenderer && !_activationRequested) _ = _reliability.SuspendAsync();
+        if (!_visibleToUser && !expanded && !_reloadingRenderer && !_activationRequested && !_suspendTimer.IsEnabled)
+            _ = _reliability.SuspendAsync();
     }
 
     /// <summary>仅在用户唤出可见时按缓存 rects 应用命中区域，否则清空（整窗穿透）。</summary>
-    private void RefreshRegion()
+    private void RefreshRegion(bool rectsChanged = false)
     {
         if (_hwnd == IntPtr.Zero) return;
         if (_visibleToUser && _expanded && _rectsDip.Count > 0)
-            _backdrop.ApplyHitRegion(_hwnd, _rectsDip, StateRadius(), CssPixelScale);
-        else
+        {
+            var radius = StateRadius();
+            var scale = CssPixelScale;
+            if (!_regionHasContent || rectsChanged || radius != _appliedRadius || scale != _appliedScale)
+            {
+                _appliedScale = double.NaN;
+                _backdrop.ApplyHitRegion(_hwnd, _rectsDip, radius, scale);
+                _appliedRadius = radius;
+                _appliedScale = scale;
+                _regionHasContent = true;
+            }
+        }
+        else if (_regionHasContent)
+        {
             _backdrop.ClearHitRegion(_hwnd);
+            _regionHasContent = false;
+        }
     }
 
     private double StateRadius()
@@ -274,7 +328,8 @@ public sealed class DockWindow : Window, IHostClient
     public void PreInitialize()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.Invoke(PreInitialize); return; }
-        _reliability.Resume();
+        _suspendTimer.Stop();
+        if (!_activationRequested) _reliability.Resume();
         FlushDeferredState();
         if (!IsVisible) Show();
         RefreshRegion();
@@ -285,7 +340,8 @@ public sealed class DockWindow : Window, IHostClient
     public void ShowDock()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.Invoke(ShowDock); return; }
-        _reliability.Resume();
+        _suspendTimer.Stop();
+        if (!_activationRequested) _reliability.Resume();
         FlushDeferredState();
         _visibleToUser = true;
         _activationRequested = false;
@@ -302,13 +358,19 @@ public sealed class DockWindow : Window, IHostClient
         RefreshRegion();
         _expanded = false;
         IsInteracting = false;
+        OutsideClickProtected = false;
         Hide();
-        if (!_reloadingRenderer) _ = _reliability.SuspendAsync();
+        if (!_reloadingRenderer)
+        {
+            _reliability.MarkInactive();
+            _suspendTimer.Start();
+        }
     }
 
     /// <summary>Wake the document before App checks whether a fresh layout has arrived.</summary>
     public void ResumeForActivation()
     {
+        _suspendTimer.Stop();
         _activationRequested = true;
         _reliability.Resume();
         FlushDeferredState();
@@ -337,14 +399,36 @@ public sealed class DockWindow : Window, IHostClient
     public bool ContainsPhysicalPoint(int x, int y) =>
         _visibleToUser && _expanded && DockHitTest.Contains(_hwnd, x, y);
 
+    internal static int SurfaceHeightPixels(double workHeight, double monitorScale, double cssScale, double? contentHeight)
+    {
+        var fullHeight = Math.Min(workHeight, 640 * monitorScale);
+        return (int)Math.Ceiling(contentHeight is { } height ? Math.Min(fullHeight, height * cssScale) : fullHeight);
+    }
+
+    public void SetSurfaceHeight(double? heightCss)
+    {
+        _surfaceHeightCss = heightCss;
+        if (_workArea.IsEmpty) return;
+        var height = SurfaceHeightPixels(_workArea.Height, _monitorScale, CssPixelScale, heightCss);
+        if (height == _surfaceHeightPixels) return;
+        _surfaceHeightPixels = height;
+        Height = height / _monitorScale;
+        // Keep the screen origin and the full width, including throughout a held pointer gesture.
+        Win32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, (int)_workArea.Width, height,
+            Win32.SWP_NOMOVE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+    }
+
     public void RelocatePhysical(Rect workArea, double scale)
     {
         // Desktop origins remain physical: dividing each monitor origin by its own DPI
         // does not produce a consistent WPF virtual-desktop coordinate system.
+        _workArea = workArea;
+        _monitorScale = scale;
+        _surfaceHeightPixels = SurfaceHeightPixels(workArea.Height, scale, _cssPixelScale > 0 ? _cssPixelScale : scale, _surfaceHeightCss);
         Width = workArea.Width / scale;
-        Height = Math.Min(640, workArea.Height / scale);
+        Height = _surfaceHeightPixels / scale;
         Win32.SetWindowPos(_hwnd, Win32.HwndTopmost, (int)workArea.X, (int)workArea.Y,
-            (int)workArea.Width, (int)Math.Min(640 * scale, workArea.Height), Win32.SWP_NOACTIVATE);
+            (int)workArea.Width, _surfaceHeightPixels, Win32.SWP_NOACTIVATE);
     }
 
     /// <summary>显示器变化后的重定位：主屏顶边居中，宽度覆盖工作区。</summary>
@@ -360,6 +444,8 @@ public sealed class DockWindow : Window, IHostClient
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        Interlocked.Increment(ref _sessionGeneration);
+        _suspendTimer.Stop();
         _messages.Close();
         _router.Detach(this);
         base.OnClosing(e);
@@ -381,10 +467,12 @@ internal sealed class DockMessageQueue
     public bool IsClosed => _closed;
     public void Close() => _closed = true;
 
-    public async Task DispatchAsync(string json, Func<Task> prepareSync, Func<Task> route)
+    public async Task DispatchAsync(string json, Func<double?, Task> prepareSync, Func<Task> route, Func<bool>? sourceAlive = null)
     {
-        if (_closed) return;
+        bool CanRoute() => !_closed && sourceAlive?.Invoke() != false;
+        if (!CanRoute()) return;
         string? method = null;
+        double? reportedScale = null;
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(json);
@@ -394,22 +482,29 @@ internal sealed class DockMessageQueue
                 root.TryGetProperty("type", out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.GetString() == "request" &&
                 root.TryGetProperty("id", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String &&
                 root.TryGetProperty("method", out var name) && name.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
                 method = name.GetString();
+                if (method == "window.sync" && root.TryGetProperty("params", out var parameters) &&
+                    parameters.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    parameters.TryGetProperty("devicePixelRatio", out var dpr) && dpr.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    dpr.TryGetDouble(out var scale) && double.IsFinite(scale) && scale is > 0 and <= 32)
+                    reportedScale = scale;
+            }
         }
         catch (System.Text.Json.JsonException) { /* Router owns validation and error responses. */ }
-        if (method is "shortcut.execute" or "folder.list" or "folder.open" or "folder.getThumbnail" or "folder.getPath" or "folder.createFolder" or "folder.rename" or "folder.move" or "shell.getIcon" or "shell.openItem" or "shell.getRecent" or "shell.openRecent" or "website.inspect" or "search.open" or "project.detectTest" or "project.runTest")
+        if (method is "desktop.getStatus" or "desktop.organize" or "desktop.restore" or "desktop.saveOptions" or "desktop.saveCategories" or "shortcut.execute" or "folder.list" or "folder.open" or "folder.getThumbnail" or "folder.getPath" or "folder.createFolder" or "folder.rename" or "folder.move" or "shell.getIcon" or "shell.getAppCapabilities" or "shell.openItem" or "shell.getRecent" or "shell.openRecent" or "website.inspect" or "search.open" or "project.detectTest" or "project.runTest")
         {
             // Never hold the layout queue across slow directory, icon or window-reuse IO.
             // The router still validates the request; each service bounds its workers.
-            if (!_closed) await route();
+            if (CanRoute()) await route();
             return;
         }
         await _ordered.WaitAsync();
         try
         {
-            if (_closed) return;
-            if (method == "window.sync") await prepareSync();
-            if (!_closed) await route();
+            if (!CanRoute()) return;
+            if (method == "window.sync") await prepareSync(reportedScale);
+            if (CanRoute()) await route();
         }
         finally { _ordered.Release(); }
     }

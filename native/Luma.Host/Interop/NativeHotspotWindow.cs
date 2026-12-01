@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Luma.Host.Services;
+using Luma.Host.Windows;
 
 namespace Luma.Host.Interop;
 
@@ -25,6 +26,9 @@ internal sealed class NativeHotspotWindow : IDisposable
     private bool _trackingLeave;
     private bool _leftPressStartedHere;
     private bool _disposed;
+    private ActivationDotCursor? _cursor;
+    private ActivationFeedbackWindow? _feedback;
+    private double _scale = 1;
     private OleDropRegistration? _dropRegistration;
     private readonly HoverMovementGate _hoverMovement = new();
     internal bool CurrentMoveCanStartHover { get; private set; }
@@ -34,8 +38,10 @@ internal sealed class NativeHotspotWindow : IDisposable
     public event EventHandler? CursorMoved;
     public event EventHandler? CursorLeave;
     public event EventHandler? FileDragEntered;
+    public Func<System.Runtime.InteropServices.ComTypes.IDataObject,bool>? ActionReference {get;set;}
     public IntPtr Handle => _hwnd;
     public bool IsCreated => _hwnd != IntPtr.Zero;
+    public void SetFeedback(string mode,bool expanded,bool reduced,bool hideIdle=false) => _feedback?.Configure(mode,expanded,reduced,hideIdle);
 
     public NativeHotspotWindow()
     {
@@ -59,7 +65,7 @@ internal sealed class NativeHotspotWindow : IDisposable
         }
     }
 
-    public void Create(int x, int y, int width, int height)
+    public void Create(int x, int y, int width, int height, double scale = 1)
     {
         if (_hwnd != IntPtr.Zero) return;
         ResetHoverMovement();
@@ -75,25 +81,31 @@ internal sealed class NativeHotspotWindow : IDisposable
             return;
         }
         lock (Windows) Windows[_hwnd] = this;
+        _cursor = new ActivationDotCursor();
+        _feedback = new ActivationFeedbackWindow();
         try
         {
             _dropRegistration = new OleDropRegistration(_hwnd,
-                new OleFileDropTarget(() => FileDragEntered?.Invoke(this, EventArgs.Empty)));
+                new OleFileDropTarget(() => FileDragEntered?.Invoke(this, EventArgs.Empty),data=>ActionReference?.Invoke(data)==true));
             Log.Info($"热区 OLE 注册完成 hwnd=0x{_hwnd:X}");
         }
         catch (Exception ex) { Log.Error($"热区 OLE 注册失败: {ex.Message}"); }
         SetLayeredWindowAttributes(_hwnd, 0, 1, LWA_ALPHA);
         ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+        _scale = scale;
+        _feedback.Position(x,y,width,_scale);
         Log.Info($"热区窗口已创建 hwnd=0x{_hwnd:X} rect=({x},{y},{width}x{height})");
     }
 
-    public void SetRect(int x, int y, int width, int height)
+    public void SetRect(int x, int y, int width, int height, double scale = 1)
     {
         ResetHoverMovement();
         _leftPressStartedHere = false;
         if (_hwnd == IntPtr.Zero) return;
         var positioned = SetWindowPos(_hwnd, HwndTopmost, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        Log.Info($"热区定位 hwnd=0x{_hwnd:X} rect={x},{y},{width},{height} tracking={_trackingLeave} ok={positioned}");
+        _scale = scale;
+        _feedback?.Position(x,y,width,_scale);
+        if (Log.Detailed) Log.Info($"热区定位 hwnd=0x{_hwnd:X} rect={x},{y},{width},{height} tracking={_trackingLeave} ok={positioned}");
     }
 
     public void HideWindow()
@@ -102,12 +114,14 @@ internal sealed class NativeHotspotWindow : IDisposable
         _trackingLeave = false;
         _leftPressStartedHere = false;
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_HIDE);
+        _feedback?.Hover(false); _feedback?.Hide();
     }
 
     public void ShowWindowOnly()
     {
         ResetHoverMovement();
         if (_hwnd != IntPtr.Zero) ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+        if (_feedback is { IsVisible: false }) _feedback.Show();
     }
 
     private void ResetHoverMovement()
@@ -121,6 +135,8 @@ internal sealed class NativeHotspotWindow : IDisposable
     {
         switch (msg)
         {
+            case 0x0020: // WM_SETCURSOR: do not inherit the background application's busy/arrow cursor.
+                _cursor?.Apply(); return new IntPtr(1);
             case 0x0201: // WM_LBUTTONDOWN: a release alone can come from another app's drag.
                 _leftPressStartedHere = true;
                 break;
@@ -128,7 +144,7 @@ internal sealed class NativeHotspotWindow : IDisposable
                 var clickedHere = _leftPressStartedHere;
                 _leftPressStartedHere = false;
                 if (!clickedHere) break;
-                Log.Info($"热区原生单击 hwnd=0x{hwnd:X} {ActivationDiagnostics.Capture(hwnd)}");
+                if (Log.Detailed) Log.Info($"热区原生单击 hwnd=0x{hwnd:X} {ActivationDiagnostics.Capture(hwnd)}");
                 Activated?.Invoke(this, EventArgs.Empty);
                 break;
             case 0x001F: // WM_CANCELMODE.
@@ -150,17 +166,19 @@ internal sealed class NativeHotspotWindow : IDisposable
                     };
                     Win32.TrackMouseEvent(ref track);
                     _trackingLeave = true;
+                    _feedback?.Hover(true);
                     var packed = lParam.ToInt64();
-                    Log.Info($"热区原生 WM_MOUSEMOVE enter hwnd=0x{hwnd:X} client={unchecked((short)(packed & 0xffff))},{unchecked((short)((packed >> 16) & 0xffff))} hoverStartEligible={CurrentMoveCanStartHover} {ActivationDiagnostics.Capture(hwnd)}");
+                    if (Log.Detailed) Log.Info($"热区原生 WM_MOUSEMOVE enter hwnd=0x{hwnd:X} client={unchecked((short)(packed & 0xffff))},{unchecked((short)((packed >> 16) & 0xffff))} hoverStartEligible={CurrentMoveCanStartHover} {ActivationDiagnostics.Capture(hwnd)}");
                     CursorEnter?.Invoke(this, EventArgs.Empty);
                 }
                 CursorMoved?.Invoke(this, EventArgs.Empty);
                 break;
             case Win32.WM_MOUSELEAVE:
+                _feedback?.Hover(false);
                 ResetHoverMovement();
                 _trackingLeave = false;
                 _leftPressStartedHere = false;
-                Log.Info($"热区原生 WM_MOUSELEAVE hwnd=0x{hwnd:X}");
+                if (Log.Detailed) Log.Info($"热区原生 WM_MOUSELEAVE hwnd=0x{hwnd:X}");
                 CursorLeave?.Invoke(this, EventArgs.Empty);
                 break;
             case WM_DESTROY:
@@ -176,6 +194,7 @@ internal sealed class NativeHotspotWindow : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _feedback?.Close(); _cursor?.Dispose();
         _dropRegistration?.Dispose(); _dropRegistration = null;
         if (_hwnd != IntPtr.Zero)
         {

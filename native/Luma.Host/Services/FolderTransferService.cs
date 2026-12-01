@@ -25,17 +25,24 @@ public sealed partial class FolderMutationService
     /// Copy/move/link is an explicit disk action. The callback revalidates the source capabilities before commit.
     /// A changed item includes a partly copied top-level entry: errors never conceal a filesystem change.
     /// </summary>
-    public Task<FolderMutationResult> TransferAsync(string client, string targetProject, string targetItem,
+    public async Task<FolderMutationResult> TransferAsync(string client, string targetProject, string targetItem,
         string targetFolderId, IReadOnlyList<string> sourcePaths, string operation, Action? validateSources = null)
     {
-        if (operation is not ("copy" or "move" or "link")) throw Invalid("仅支持复制、移动或创建快捷方式。");
-        if (sourcePaths is null || sourcePaths.Count is < 1 or > 100) throw Invalid("每次请选择 1–100 个文件或文件夹。");
-        var paths = sourcePaths.Select(ValidateTransferPath).ToArray();
-        if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length) throw Invalid("传输来源重复。");
-        return Run(deadline =>
+        var sourceCount = sourcePaths?.Count ?? 0;
+        var sourceVolumes = "unresolved";
+        string? targetVolume = null;
+        try
         {
+            if (operation is not ("copy" or "move" or "link")) throw Invalid("仅支持复制、移动或创建快捷方式。");
+            if (sourcePaths is null || sourcePaths.Count is < 1 or > 100) throw Invalid("每次请选择 1–100 个文件或文件夹。");
+            var paths = sourcePaths.Select(ValidateTransferPath).ToArray();
+            if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length) throw Invalid("传输来源重复。");
+            sourceVolumes = string.Join(',', paths.Select(VolumeLabel).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase));
+            var result = await Run(deadline =>
+            {
             validateSources?.Invoke();
             var target = _folders.ResolveMutationEntry(client, targetProject, targetItem, targetFolderId);
+            targetVolume = VolumeLabel(target.Path);
             if (!target.Directory) throw Invalid("传输目标必须是真实文件夹。");
             using var lease = new PathLease();
             using var streamLease = new TransferStreamLease();
@@ -61,6 +68,7 @@ public sealed partial class FolderMutationService
             lease.Verify();
             deadline.StartCommit();
             var changed = 0;
+            var notifications = new List<(string Change, string Path, string? OldPath, bool Directory)>();
             try
             {
                 for (var i = 0; i < sources.Length; i++)
@@ -69,6 +77,7 @@ public sealed partial class FolderMutationService
                     {
                         RenameHandle(sources[i].Source.Handle, targetHandle.Handle, names[i]);
                         changed++;
+                        notifications.Add(("moved", destinations[i], sources[i].Path, sources[i].Directory));
                     }
                     else if (operation == "link")
                     {
@@ -76,8 +85,13 @@ public sealed partial class FolderMutationService
                         changed++;
                         RandomAccess.Write(destination, links![i], 0);
                         RandomAccess.FlushToDisk(destination);
+                        notifications.Add(("linked", destinations[i], null, false));
                     }
-                    else CopyTransferEntry(sources[i], targetHandle.Handle, names[i], () => changed++);
+                    else
+                    {
+                        CopyTransferEntry(sources[i], targetHandle.Handle, names[i], () => changed++);
+                        notifications.Add(("copied", destinations[i], null, sources[i].Directory));
+                    }
                 }
                 return new FolderMutationResult(changed, true);
             }
@@ -88,9 +102,61 @@ public sealed partial class FolderMutationService
             }
             finally
             {
-                if (changed > 0) _folders.InvalidateMutationRoots(paths.Append(target.Root).ToArray());
+                if (changed > 0)
+                {
+                    _folders.InvalidateMutationRoots(paths.Append(target.Root).ToArray());
+                    foreach (var notification in notifications)
+                        NotifyDiskChanged(notification.Change, notification.Path, notification.OldPath, notification.Directory);
+                }
             }
-        });
+            });
+            if (!result.Completed) LogTransferFailure(operation, sourceCount, sourceVolumes, targetVolume, result.ErrorCode, result.Message);
+            return result;
+        }
+        catch (FolderOperationException ex)
+        {
+            LogTransferFailure(operation, sourceCount, sourceVolumes, targetVolume, ex.Code, ex.Message);
+            throw;
+        }
+        catch (Exception)
+        {
+            LogTransferFailure(operation, sourceCount, sourceVolumes, targetVolume, null);
+            throw;
+        }
+    }
+
+    private static string VolumeLabel(string path)
+    {
+        var root = Path.GetPathRoot(path);
+        return root is { Length: >= 2 } && char.IsAsciiLetter(root[0]) && root[1] == ':'
+            ? char.ToUpperInvariant(root[0]) + ":" : root?.StartsWith(@"\\", StringComparison.Ordinal) == true ? "UNC" : "other";
+    }
+
+    private static void LogTransferFailure(string operation, int sourceCount, string sourceVolumes, string? targetVolume, string? code, string? message = null)
+    {
+        Log.Warn(FormatTransferFailure(operation, sourceCount, sourceVolumes, targetVolume, code, message));
+    }
+
+    internal static string FormatTransferFailure(string operation, int sourceCount, string sourceVolumes, string? targetVolume, string? code, string? message = null)
+    {
+        // No entry names, directory paths, or raw exception text enter the host log.
+        var safeOperation = operation is "copy" or "move" or "link" ? operation : "invalid";
+        var safeCode = code is ProtocolErrors.InvalidRequest or ProtocolErrors.PathNotFound or ProtocolErrors.AccessDenied or ProtocolErrors.Busy or ProtocolErrors.IoError ? code : "unknown";
+        var reason = code switch
+        {
+            ProtocolErrors.InvalidRequest when message?.Contains("同一磁盘卷", StringComparison.Ordinal) == true => "cross-volume-move",
+            ProtocolErrors.InvalidRequest when message?.Contains("同名", StringComparison.Ordinal) == true => "name-collision",
+            ProtocolErrors.InvalidRequest when message?.Contains("EFS", StringComparison.Ordinal) == true => "efs-unsupported",
+            ProtocolErrors.InvalidRequest when message?.Contains("最多", StringComparison.Ordinal) == true => "bounded-limit",
+            ProtocolErrors.InvalidRequest => "validation",
+            ProtocolErrors.PathNotFound => "source-or-target-missing",
+            ProtocolErrors.AccessDenied when message?.Contains("链接", StringComparison.Ordinal) == true || message?.Contains("联接点", StringComparison.Ordinal) == true => "reparse-or-device",
+            ProtocolErrors.AccessDenied => "permission",
+            ProtocolErrors.Busy => "busy-or-timeout",
+            ProtocolErrors.IoError => "filesystem-io",
+            _ => "other",
+        };
+        return $"folder.transfer failed operation={safeOperation} sources={sourceCount} sourceVolumes={sourceVolumes} targetVolume={targetVolume ?? "unresolved"} code={safeCode} reason={reason}";
     }
 
     private static string ValidateTransferPath(string path)

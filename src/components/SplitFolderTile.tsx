@@ -30,7 +30,7 @@ export function SplitFolderTile({ children, name, projectId, entryId, folderItem
     onPointerEnter={() => { clearTimeout(timer.current); timer.current = setTimeout(() => setReady(true), 250); }}
     onPointerLeave={() => { clearTimeout(timer.current); if (!held.current) setReady(false); }}
     onPointerDownCapture={event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || (event.target as Element).closest('.split-quick-enter')) return;
       held.current = true; origin.current = { x: event.clientX, y: event.clientY, at: performance.now() };
       clearTimeout(timer.current);
       if (!ready && canEnter) { clearTimeout(hold.current); hold.current = setTimeout(() => { if (held.current) { window.dispatchEvent(new Event('luma:cascade-layout')); onEnter(); } }, 320); }
@@ -42,6 +42,11 @@ export function SplitFolderTile({ children, name, projectId, entryId, folderItem
     onDragStartCapture={() => { clearTimeout(timer.current); cancel(); origin.current = null; setReady(false); }}
     onKeyDown={event => { if (event.key === 'ArrowRight' && canEnter) { event.preventDefault(); gesture.onPointerCancel(); onEnter(); } }}>
     {children}
+    {!ready && canEnter && !software && !enterOnly && <button type="button" className="split-quick-enter"
+      data-entry-action="enter" aria-label={`展开 ${name}`} title="在浮岛内展开"
+      onPointerEnter={() => clearTimeout(timer.current)} onPointerDown={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); clearTimeout(timer.current); gesture.onPointerCancel(); onEnter(); }}>
+      <ArrowRight size={13}/></button>}
     {ready && <div className={`split-folder-actions${enterOnly || !canEnter ? ' split-single-action' : ''}`}>
       {(!enterOnly || !canEnter) && <button {...identity} className="split-open" aria-label={`打开 ${name}`} title={canEnter ? '单击打开，长按进入' : `打开软件 · ${name}`} {...splitGesture} onClick={event => { if (event.detail === 0) onOpen(); }}><OpenIcon size={17}/><span>{software ? '打开软件' : '打开'}</span></button>}
       {canEnter && <button {...identity} data-entry-action="enter" className="split-enter" aria-label={enterOnly ? `进入 ${name} 子菜单` : software ? `查看 ${name} 最近项目` : `浏览 ${name} 子目录`} title="单击或长按进入" {...splitGesture} onClick={event => { if (event.detail === 0) onEnter(); }}><ArrowRight size={17}/><span>{software ? '最近' : '进入'}</span></button>}

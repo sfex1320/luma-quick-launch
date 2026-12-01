@@ -1,5 +1,21 @@
 namespace Luma.Host.Services;
 
+internal static class HoverInputProtection
+{
+    internal static string? RejectionReason(bool sampled, bool pressed, uint mouse, uint input) =>
+        !sampled ? "sampling-unavailable" : pressed ? "pressed-input" : Allows(false, mouse, input) ? null : "newer-input";
+    // Finite reads at mouse events and the one-shot deadline, never a global hook.
+    internal static bool HasPressedKeys(Func<int, short> keyState) =>
+        Enumerable.Range(1, 254).Any(key => (keyState(key) & 0x8000) != 0);
+    internal static bool Allows(bool pressed, uint mouseTick, uint lastInputTick) =>
+        !pressed && unchecked((int)(lastInputTick - mouseTick)) <= 0;
+}
+internal static class CloseReentryIntent
+{
+    internal static bool Allows(int x, int y, int closeX, int closeY, bool inside) =>
+        inside && (x != closeX || y != closeY);
+}
+
 /// <summary>A relocated/revealed HWND is not mouse intent, even if Windows emits WM_MOUSEMOVE.</summary>
 internal sealed class HoverMovementGate
 {
@@ -23,6 +39,7 @@ internal sealed class HoverMovementGate
 internal sealed class HoverDwellIntent
 {
     private long? _since;
+    internal long? AgeAt(long now) => _since.HasValue && now >= _since.Value ? now - _since.Value : null;
     private int _x, _y;
     internal const int TolerancePx = 3;
     public bool Observe(int x, int y, long now)
@@ -34,10 +51,10 @@ internal sealed class HoverDwellIntent
         _since = now;
         return true;
     }
-    public bool IsReadyAt(int x, int y, long now)
+    public bool IsReadyAt(int x, int y, long now, int delayMs = 180)
     {
         Observe(x, y, now);
-        return now - _since!.Value >= EdgeActivation.DwellDelay.TotalMilliseconds;
+        return now - _since!.Value >= delayMs;
     }
     public void Reset() => _since = null;
 }

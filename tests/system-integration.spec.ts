@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { initialState } from '../src/data';
+import { preferenceTab } from './settings-navigation';
 
 async function attachIntegration(page: Page, failMutation = false) {
   await page.addInitScript(({ state, failMutation }) => {
@@ -29,12 +30,12 @@ async function attachIntegration(page: Page, failMutation = false) {
     } };
   }, { state: initialState, failMutation });
   await page.goto('/?mode=native');
-  await page.getByRole('button', { name: '设置与备份', exact: true }).click();
+  await preferenceTab(page, '系统与备份');
 }
 
 test('browser preview cannot change desktop or login startup', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: '设置与备份', exact: true }).click();
+  await preferenceTab(page, '系统与备份');
   await expect(page.getByRole('checkbox', { name: '开机启动' })).toBeDisabled();
   await expect(page.getByRole('button', { name: '创建桌面快捷方式', exact: true })).toBeDisabled();
 });

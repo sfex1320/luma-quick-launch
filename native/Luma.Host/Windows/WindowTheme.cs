@@ -48,6 +48,12 @@ internal sealed class WindowTheme : IDisposable
         }
         var hwnd = new WindowInteropHelper(_window).Handle;
         if (hwnd == IntPtr.Zero) return;
+        // A frameless WindowChrome window has no caption: caption attributes would be meaningless.
+        if (System.Windows.Shell.WindowChrome.GetWindowChrome(_window) is not null)
+        {
+            Log.Info($"窗口主题 DWM 跳过（无边框）title={_window.Title} dark={dark}");
+            return;
+        }
         var darkResult = SetAttribute(hwnd, ImmersiveDarkMode, dark ? 1 : 0);
         // Explicit colors make the app's saved theme independent of the Windows theme.
         // COLORREF is 0x00BBGGRR: matches the workbench's --side and --ink palette.

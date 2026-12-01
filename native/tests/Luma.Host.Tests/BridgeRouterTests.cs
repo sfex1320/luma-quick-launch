@@ -1,4 +1,6 @@
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Luma.Host.Bridge;
 using Luma.Host.Services;
@@ -10,6 +12,72 @@ namespace Luma.Host.Tests;
 
 public class BridgeRouterTests : IDisposable
 {
+    [Theory]
+    [InlineData("224", true)]
+    [InlineData("0", false)]
+    [InlineData("-1", false)]
+    [InlineData("65536", false)]
+    [InlineData("\"224\"", false)]
+    public async Task OnlyTheDockCanSupplyABoundedSurfaceHeight(string height, bool valid)
+    {
+        var parameters = $$"""{"expanded":false,"rects":[],"surfaceHeight":{{height}}}""";
+        var response = await Send(_dock, Request("height", "window.sync", parameters));
+        Assert.Equal(valid, response.GetProperty("ok").GetBoolean());
+        var settings = await Send(_settings, Request("settings-height", "window.sync", parameters));
+        Assert.False(settings.GetProperty("ok").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("{\"expanded\":false,\"rects\":[],\"visibilityId\":3,\"idleReleaseEligible\":true}", true)]
+    [InlineData("{\"expanded\":false,\"rects\":[],\"visibilityId\":3}", false)]
+    [InlineData("{\"expanded\":false,\"rects\":[],\"visibilityId\":3,\"idleReleaseEligible\":\"true\"}", false)]
+    [InlineData("{\"expanded\":false,\"rects\":[],\"visibilityId\":3,\"idleReleaseEligible\":true,\"interacting\":true}", false)]
+    [InlineData("{\"expanded\":false,\"rects\":[],\"visibilityId\":3,\"idleReleaseEligible\":true,\"outsideClickProtected\":true}", false)]
+    [InlineData("{\"expanded\":true,\"rects\":[{\"x\":0,\"y\":0,\"width\":80,\"height\":20}],\"visibilityId\":3,\"idleReleaseEligible\":true}", false)]
+    public async Task IdleReleaseRequiresAnExplicitSafeReportFromTheDock(string parameters, bool expected)
+    {
+        var response = await Send(_dock, Request("idle", "window.sync", parameters));
+        Assert.True(response.GetProperty("ok").GetBoolean(), response.ToString());
+        Assert.Equal((expected, (long?)3), Assert.Single(_windows.IdleReleaseReports));
+        await Send(_settings, Request("other", "window.sync", parameters));
+        Assert.Single(_windows.IdleReleaseReports);
+    }
+
+    [Theory]
+    [InlineData("widget.getStatus")]
+    [InlineData("widget.join")]
+    [InlineData("widget.install")]
+    public async Task RetiredWidgetEndpointsAreUnknown(string method)
+    {
+        // Invalid parameters avoid invoking any installation or shell UI on the old host.
+        var response = await Send(_settings, Request("retired-widget", method, "{\"retired\":true}"));
+        Assert.False(response.GetProperty("ok").GetBoolean());
+        Assert.Equal(ProtocolErrors.MethodNotFound, response.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Theory]
+    [InlineData("3")] [InlineData("null")] [InlineData("\"true\"")]
+    public async Task RejectsMalformedOutsideClickProtection(string value)
+    {
+        var response = await Send(_dock, Request("outside-protection", "window.sync", $$"""{"expanded":false,"rects":[],"outsideClickProtected":{{value}}}"""));
+        Assert.False(response.GetProperty("ok").GetBoolean());
+    }
+    [Theory]
+    [InlineData("\"launch\"", true)]
+    [InlineData("\"pointer-leave\"", true)]
+    [InlineData("\"escape\"", true)]
+    [InlineData("\"entry-click\"", true)]
+    [InlineData("\"host\"", true)]
+    [InlineData("\"unknown\"", true)]
+    [InlineData("\"forged\"", false)]
+    [InlineData("3", false)]
+    [InlineData("null", false)]
+    public async Task CollapseDiagnosticIsValidatedWithoutChangingSyncAuthority(string reason, bool accepted)
+    {
+        var response=await Send(_dock,Request("collapse-marker","window.sync",$$"""{"expanded":false,"rects":[],"collapseReason":{{reason}}}"""));
+        Assert.Equal(accepted,response.GetProperty("ok").GetBoolean());
+    }
+
     private readonly string _dir;
     private readonly StateStore _store;
     private readonly BridgeRouter _router;
@@ -58,6 +126,121 @@ public class BridgeRouterTests : IDisposable
     {
         await router.HandleMessage(from, raw);
         return JsonDocument.Parse(from.Sent.Last()).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task ActionPickerReturnsOnlyNativeSelectedPathsAndRejectsRendererPaths()
+    {
+        var executable = Path.Combine(_dir, "Selected.exe");
+        File.WriteAllText(executable, "fixture never executed");
+        var router = new BridgeRouter(_store, _launcher, _picker, _windows, new ImmediateSync(),
+            actionFilePicker: () => Task.FromResult(new[] { executable }));
+        router.Attach(_settings);
+        var selected = await Send(_settings, router, Request("action-select", "action.pickFiles"));
+        Assert.True(selected.GetProperty("ok").GetBoolean(), selected.ToString());
+        var entry = Assert.Single(selected.GetProperty("result").EnumerateArray());
+        Assert.Equal(executable, entry.GetProperty("path").GetString(), StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("app", entry.GetProperty("kind").GetString());
+        var rejected = await Send(_settings, router, Request("action-inject", "action.pickFiles",
+            $$"""{"paths":["{{executable.Replace("\\", "\\\\")}}"]}"""));
+        Assert.False(rejected.GetProperty("ok").GetBoolean());
+        Assert.Equal("INVALID_REQUEST", rejected.GetProperty("error").GetProperty("code").GetString());
+        Assert.Empty(_shell.Launched);
+    }
+
+    [Fact]
+    public async Task ActionDropUsesOnlyNativeFileObjectsAndRejectsNonApps()
+    {
+        var executable = Path.Combine(_dir, "Dropped.exe");
+        var document = Path.Combine(_dir, "Document.txt");
+        File.WriteAllText(executable, "fixture never executed");
+        File.WriteAllText(document, "document");
+        var forged = await Send(_settings, Request("action-drop-forged", "action.resolveDrop",
+            $$"""{"paths":["{{executable.Replace("\\", "\\\\")}}"]}"""));
+        Assert.Equal("INVALID_REQUEST", forged.GetProperty("error").GetProperty("code").GetString());
+        await _router.HandleMessage(_settings, Request("action-drop-doc", "action.resolveDrop"), [document]);
+        var rejected = JsonDocument.Parse(_settings.Sent.Last()).RootElement;
+        Assert.Equal("INVALID_REQUEST", rejected.GetProperty("error").GetProperty("code").GetString());
+        await _router.HandleMessage(_settings, Request("action-drop-app", "action.resolveDrop"), [executable]);
+        var accepted = JsonDocument.Parse(_settings.Sent.Last()).RootElement;
+        Assert.True(accepted.GetProperty("ok").GetBoolean(), accepted.ToString());
+        Assert.Equal(executable, Assert.Single(accepted.GetProperty("result").EnumerateArray()).GetProperty("path").GetString(), StringComparer.OrdinalIgnoreCase);
+        Assert.Empty(_shell.Launched);
+    }
+
+    [Fact]
+    public async Task ExplicitMixedActionPickerAndDropReturnOrderedEntriesWithoutLaunching()
+    {
+        var file = Path.Combine(_dir, "notes.txt");
+        var app = Path.Combine(_dir, "Editor.exe");
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "Folder.lnk")).FullName;
+        File.WriteAllText(file, "test document");
+        File.WriteAllText(app, "test file for path classification");
+        string[] entries = [app, folder, file];
+        var router = new BridgeRouter(_store, new LaunchService(_store, _shell), _picker, _windows, new ImmediateSync(),
+            actionFilePicker: () => Task.FromResult(entries));
+        router.Attach(_settings);
+        var mode = """{"mode":"mixed"}""";
+        var picked = await Send(_settings, router, Request("mixed-pick", "action.pickFiles", mode));
+        Assert.Equal(new[] { "app", "folder", "file" }, picked.GetProperty("result").EnumerateArray().Select(v => v.GetProperty("kind").GetString()));
+        await router.HandleMessage(_settings, Request("mixed-drop", "action.resolveDrop", mode), entries);
+        var drop = JsonDocument.Parse(_settings.Sent.Last()).RootElement;
+        Assert.Equal(entries, drop.GetProperty("result").EnumerateArray().Select(v => v.GetProperty("path").GetString()));
+        var invalid = await Send(_settings, router, Request("mixed-forged", "action.pickFiles", """{"mode":"mixed","path":"G:\\other.txt"}"""));
+        Assert.Equal("INVALID_REQUEST", invalid.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal(0, _store.Current.Revision);
+        Assert.Empty(_shell.Launched);
+    }
+
+    [Fact]
+    public async Task ActionFolderMultiselectAcceptsOrderedDirectoriesAndRejectsOtherTypes()
+    {
+        var first = Directory.CreateDirectory(Path.Combine(_dir, "First")).FullName;
+        var second = Directory.CreateDirectory(Path.Combine(_dir, "Second")).FullName;
+        var file = Path.Combine(_dir, "notes.txt");
+        File.WriteAllText(file, "fixture");
+        string[] selection = [second, first];
+        var router = new BridgeRouter(_store, new LaunchService(_store, _shell), _picker, _windows, new ImmediateSync(),
+            actionFilePicker: () => Task.FromResult(selection));
+        router.Attach(_settings);
+        var mode = """{"mode":"folders"}""";
+        var picked = await Send(_settings, router, Request("folder-multi", "action.pickFiles", mode));
+        Assert.Equal(selection, picked.GetProperty("result").EnumerateArray().Select(v => v.GetProperty("path").GetString()));
+        selection = [];
+        var cancelled = await Send(_settings, router, Request("folder-cancelled", "action.pickFiles", mode));
+        Assert.Empty(cancelled.GetProperty("result").EnumerateArray());
+        selection = [first, file];
+        var rejected = await Send(_settings, router, Request("folder-with-file", "action.pickFiles", mode));
+        Assert.Equal("INVALID_REQUEST", rejected.GetProperty("error").GetProperty("code").GetString());
+        await router.HandleMessage(_settings, Request("folder-drop-mode", "action.resolveDrop", mode), [first]);
+        Assert.Equal("INVALID_REQUEST", JsonDocument.Parse(_settings.Sent.Last()).RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Empty(_shell.Launched);
+    }
+
+    [Fact]
+    public async Task ActionDropBindsRealShortcutToExecutable()
+    {
+        var executable = Path.Combine(_dir, "Installed.exe");
+        var link = Path.Combine(_dir, "Desktop.lnk");
+        File.WriteAllText(executable, "fixture never executed");
+        object? shell = null, shortcut = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!);
+            shortcut = shell!.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, [link]);
+            shortcut!.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, [executable]);
+            shortcut.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+        }
+        finally
+        {
+            if (shortcut is not null) Marshal.FinalReleaseComObject(shortcut);
+            if (shell is not null) Marshal.FinalReleaseComObject(shell);
+        }
+        await _router.HandleMessage(_settings, Request("action-link-drop", "action.resolveDrop"), [link]);
+        var response = JsonDocument.Parse(_settings.Sent.Last()).RootElement;
+        Assert.True(response.GetProperty("ok").GetBoolean(), response.ToString());
+        Assert.Equal(executable, Assert.Single(response.GetProperty("result").EnumerateArray()).GetProperty("path").GetString(), StringComparer.OrdinalIgnoreCase);
+        Assert.Empty(_shell.Launched);
     }
 
     [Fact]
@@ -313,10 +496,19 @@ public class BridgeRouterTests : IDisposable
             var data = document.RootElement.GetProperty("data");
             Assert.True(data.GetProperty("visible").GetBoolean());
             Assert.Equal(42, data.GetProperty("visibilityId").GetInt64());
+            Assert.Equal(_store.Current.Revision, data.GetProperty("stateRevision").GetInt64());
         }
         _router.BroadcastVisibility(false);
         using var legacy = JsonDocument.Parse(_dock.Sent.Last());
         Assert.False(legacy.RootElement.GetProperty("data").TryGetProperty("visibilityId", out _));
+    }
+
+    [Fact]
+    public async Task RendererHandshakeHasNoRetiredActivationStatus()
+    {
+        _settings.Sent.Clear();
+        await _router.HandleMessage(_settings,Request("handshake","app.getState"));
+        Assert.DoesNotContain(_settings.Sent,json=>json.Contains("activation.status"));
     }
 
     [Theory]
@@ -354,11 +546,11 @@ public class BridgeRouterTests : IDisposable
     [Fact]
     public async Task openSettings_合法section_转发()
     {
-        foreach (var section in new[] { "projects", "appearance", "search" })
+        foreach (var section in new[] { "projects", "appearance", "search", "opening" })
         {
             await Send(_dock, Request($"os-{section}", "window.openSettings", $$"""{"section":"{{section}}"}"""));
         }
-        Assert.Equal(new[] { "projects", "appearance", "search" }, _windows.Settings.ToArray());
+        Assert.Equal(new[] { "projects", "appearance", "search", "opening" }, _windows.Settings.ToArray());
     }
 
     [Fact]

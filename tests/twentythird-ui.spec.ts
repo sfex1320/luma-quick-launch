@@ -57,7 +57,7 @@ test('unsupported software exposes only software open in split and context menus
 
 test.describe('narrow panel with high DPR and larger inherited text', () => {
   test.use({ viewport: { width: 480, height: 850 }, deviceScaleFactor: 2 });
-  test('header controls fit and group/directory names remain one line with full tooltips', async ({ page }) => {
+  test('header controls fit and icon labels fit two lines with full tooltips', async ({ page }) => {
     await setup(page);
     await page.addStyleTag({ content: ':root,body { font-size:24px }' });
     await expect(page.locator('.stack-entry-count')).toHaveCSS('font-size', '11px');
@@ -65,15 +65,15 @@ test.describe('narrow panel with high DPR and larger inherited text', () => {
     await expect(page.locator('.stack-entry-count')).toHaveCSS('white-space', 'nowrap');
     await expect(page.locator('.stack-project-name')).toHaveAttribute('title', groupName);
     const strong = page.locator('.group-column .stack-item[data-item-id="kimi"] strong');
-    await expect(strong).toHaveCSS('white-space', 'nowrap');
+    await expect(strong).toHaveCSS('-webkit-line-clamp', '2');
     await expect(strong).toHaveCSS('text-overflow', 'ellipsis');
     await expect(strong).toHaveAttribute('title', 'Kimi Code.lnk');
-    expect((await strong.boundingBox())!.height).toBe(18);
+    expect((await strong.boundingBox())!.height).toBeLessThanOrEqual(32);
     await page.locator('.group-column .stack-item[data-item-id="folder"]').press('ArrowRight');
     const file = page.locator('.directory-row .stack-item');
     await expect(file).toHaveAttribute('title', '这个目录里的文件名称必须保持完整提示且只能一行展示.txt');
-    await expect(file.locator('strong')).toHaveCSS('white-space', 'nowrap');
-    expect((await file.locator('strong').boundingBox())!.height).toBe(18);
+    await expect(file.locator('strong')).toHaveCSS('-webkit-line-clamp', '2');
+    expect((await file.locator('strong').boundingBox())!.height).toBeLessThanOrEqual(32);
     const geometry = await page.locator('.stack-panel>header').evaluate(header => {
       const h = header.getBoundingClientRect();
       const heading = header.querySelector('.stack-heading')!.getBoundingClientRect();

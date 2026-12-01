@@ -241,6 +241,37 @@ public class FolderMutationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task MoveBetweenSiblingDirectoriesUnderOneSavedRoot()
+    {
+        var sourcePath = Path.Combine(Root, "from");
+        var targetPath = Path.Combine(Root, "to");
+        Directory.CreateDirectory(sourcePath); Directory.CreateDirectory(targetPath);
+        File.WriteAllText(Path.Combine(sourcePath, "nested.txt"), "nested data");
+        var changes = new List<(string Change, string Path, string? OldPath, bool Directory)>();
+        _mutations.DiskChanged += (_, _, _, _) => throw new IOException("history unavailable");
+        _mutations.DiskChanged += (change, path, oldPath, directory) => changes.Add((change, path, oldPath, directory));
+        var root = await List();
+        var from = await List(folder: Id(root, "from"));
+        var result = await _mutations.MoveAsync("dock", "p", "main", [Id(from, "nested.txt")], "p", "main", Id(root, "to"));
+        Assert.True(result.Completed); Assert.Equal(1, result.ChangedCount);
+        Assert.False(File.Exists(Path.Combine(sourcePath, "nested.txt")));
+        Assert.Equal("nested data", File.ReadAllText(Path.Combine(targetPath, "nested.txt")));
+        Assert.Equal(("moved", Path.Combine(targetPath, "nested.txt"), Path.Combine(sourcePath, "nested.txt"), false), Assert.Single(changes));
+    }
+
+    [Fact]
+    public async Task MovingFolderAllowsExplorerStyleOpenDirectoryHandle()
+    {
+        var opened = Path.Combine(Root, "child");
+        using var explorer = CreateFile(opened, 0x81, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        Assert.False(explorer.IsInvalid);
+        var source = await List(); var target = await List("target");
+        var result = await _mutations.MoveAsync("dock", "p", "main", [Id(source, "child")], "target", "main", target.FolderId);
+        Assert.True(result.Completed);
+        Assert.True(Directory.Exists(Path.Combine(Target, "child", "inside")));
+    }
+
+    [Fact]
     public async Task CrossVolumeMoveIsRejectedWithoutCopyingOrDeleting()
     {
         // This machine's test binaries and TEMP are on distinct volumes. Keep any second fixture inside test output.

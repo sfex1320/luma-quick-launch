@@ -75,5 +75,30 @@ public sealed class ShortcutServiceTests
         service.Reconcile();Assert.Equal(id,p.UserId);state.Projects.Clear();service.Reconcile();
         Assert.False(p.Registered.ContainsKey(id));Assert.False(Assert.Single(service.GetStatus()).Registered);
     }
+    [Theory] [InlineData("panel")] [InlineData("global")]
+    public async Task WorkflowUsesNativeLaunchCallbackAndPreservesFocusAndRecordingRules(string scope)
+    {
+        var p=new Platform();var state=StateValidator.EmptyState();state.Actions=[ActionGraphTests.Valid()];state.Preferences.Shortcuts=[Binding("workflow",scope) with {WorkflowId="a"}];int calls=0;
+        using var service=new ShortcutService(()=>state,p,(_,_)=>throw new InvalidOperationException("Workflow must not depend on renderer dispatch"),(binding,_)=>{Assert.Equal("a",binding.WorkflowId);calls++;return Task.FromResult(true);});service.Reconcile();
+        if(scope=="panel"){Assert.False(await service.ExecutePanelAsync("a",false));Assert.True(await service.ExecutePanelAsync("a",true));}
+        else Assert.True(await service.HandleHotkeyAsync(p.UserId));
+        Assert.Equal(1,calls);service.SetRecording("settings",true);Assert.False(await service.ExecutePanelAsync("a",true));
+        state.Actions.Clear();Assert.False(ShortcutRules.HasTarget(state,state.Preferences.Shortcuts[0]));
+    }
+    [Fact] public async Task CtrlUDockOnlyDispatchesSavedRegisteredBindingAndStatusRefreshRecoversFailure()
+    {
+        var p=new Platform(); var state=StateValidator.EmptyState(); var fired=new List<string>();
+        using var service=new ShortcutService(()=>state,p,(b,_)=>fired.Add(b.Action),(_,_)=>Task.FromResult(true));
+        service.Reconcile(); Assert.Empty(service.GetStatus()); Assert.Empty(fired);
+        state.Preferences.Shortcuts=[Binding() with {Code="KeyU"}]; p.Fail=true; service.Reconcile();
+        Assert.False(Assert.Single(service.GetStatus()).Registered); Assert.Empty(fired);
+        p.Fail=false; Assert.True(Assert.Single(service.GetStatus()).Registered);
+        var id=p.Registered.Single(x=>x.Value.Key==0x55).Key;
+        Assert.True(await service.HandleHotkeyAsync(id)); Assert.Equal(new[]{"dock"},fired);
+        service.SetRecording("settings",true); Assert.False(await service.HandleHotkeyAsync(id));
+        service.Detach("settings"); Assert.True(Assert.Single(service.GetStatus()).Registered);
+        state.Preferences.Shortcuts=[]; service.Reconcile(); Assert.Empty(service.GetStatus());
+        Assert.False(await service.HandleHotkeyAsync(id));
+    }
 }
 

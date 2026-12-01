@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom';
 import { Copy, FolderPlus, MoveRight } from 'lucide-react';
 import { request } from '../bridge';
 import type { FolderEntry, FolderListing, Methods } from '../contracts';
+import { hasTransferModifier } from '../core/fileTransfer';
 import { ContextMenu, type MenuAction } from './ContextMenu';
 import './directory-actions.css';
+import { fileClipboardActions, pasteAction } from './fileClipboard';
 
 export const REAL_ENTRY_MIME = 'application/x-luma-real-entry';
 type MoveSource = { projectId: string; itemId: string; entryId: string; name: string };
@@ -33,10 +35,36 @@ export function useDirectoryActions({ projectId, itemId, onOpen, onMutated, canc
   const [noticeOwner, setNoticeOwner] = useState<string | null>(null);
   const [prepared, setPrepared] = useState(preparedMove);
   const activeRequest = useRef(false), alive = useRef(true);
-  const pressed = useRef<{ id: string; at: number; blocked: boolean } | null>(null);
+  const pressed = useRef<{ id: string; name: string; at: number; blocked: boolean; pointer: number; x: number; y: number; moved: boolean; nativeDrag: boolean } | null>(null);
   const callbacks = useRef({ onMutated, cancelGesture }); callbacks.current = { onMutated, cancelGesture };
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { const changed = () => setPrepared(preparedMove); window.addEventListener(preparedEvent, changed); return () => window.removeEventListener(preparedEvent, changed); }, []);
+  useEffect(() => {
+    const move = (event: globalThis.PointerEvent) => {
+      const press = pressed.current;
+      if (press?.pointer === event.pointerId && !press.moved && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6 && performance.now() - press.at < 300) press.moved = true;
+    };
+    const end = (event: globalThis.PointerEvent) => {
+      const press = pressed.current;
+      if (!press || press.pointer !== event.pointerId) return;
+      pressed.current = null;
+      if (press.nativeDrag || press.blocked || !press.moved || activeRequest.current || form || !hasTransferModifier(event)) return;
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      if (!target?.closest('.dock-container')) return;
+      window.dispatchEvent(new CustomEvent('luma:real-entry-pointer-drop', { detail: {
+        source: { projectId, itemId, entryId: press.id, name: press.name }, target,
+        keys: { altKey: event.altKey, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey },
+      } }));
+    };
+    const cancel = () => { pressed.current = null; };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel(); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
+    window.addEventListener('keydown', escape);
+    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', escape); };
+  }, [projectId, itemId, form]);
   const busy = !!context || !!form || running || dragging;
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('luma:directory-operation', { detail: { busy } }));
@@ -82,6 +110,8 @@ export function useDirectoryActions({ projectId, itemId, onOpen, onMutated, canc
   const actions: MenuAction[] = context ? [
     { label: '打开', action: () => onOpen(context.entry?.id ?? context.listing.folderId) },
     ...(context.entry?.kind === 'folder' && context.onEnter ? [{ label: '进入', action: context.onEnter }] : []),
+    ...(context.entry ? fileClipboardActions({ type: 'folder', projectId, itemId, entryId: context.entry.id }, setNotice) : []),
+    ...(!context.entry || context.entry.kind === 'folder' ? [pasteAction({ projectId, itemId, folderId: context.entry?.id ?? context.listing.folderId, name: context.entry?.name ?? context.listing.name })] : []),
     { label: '复制地址', action: () => { void copy(context.entry?.id ?? context.listing.folderId); } },
     ...(context.entry ? [
       { label: '重命名', action: () => beginForm({ type: 'rename', owner: context.listing.folderId, target: context.entry!.id, targetName: context.entry!.name, initial: context.entry!.name }) },
@@ -101,12 +131,18 @@ export function useDirectoryActions({ projectId, itemId, onOpen, onMutated, canc
     create: (listing: FolderListing) => beginForm({ type: 'create', owner: listing.folderId, target: listing.folderId, targetName: listing.name, initial: '' }),
     clearPrepared: () => prepare(null),
     beforeNavigate: () => { if (activeRequest.current) return false; setContext(null); setForm(null); return true; },
-    trackPress: (event: PointerEvent, entry: FolderEntry) => { if (event.button === 0) pressed.current = { id: entry.id, at: performance.now(), blocked: event.target instanceof Element && !!event.target.closest('.favorite-button') }; },
+    trackPress: (event: PointerEvent, entry: FolderEntry) => { if (event.button === 0) pressed.current = { id: entry.id, name: entry.name, at: performance.now(), blocked: event.target instanceof Element && !!event.target.closest('.favorite-button'), pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false, nativeDrag: false }; },
+    preventLongDrag: (event: DragEvent) => {
+      // Scrolling a capped cascade can replace the draggable row under a held pointer.
+      // Stop native drag before SplitFolderTile cancels the captured launch gesture.
+      if (pressed.current && performance.now() - pressed.current.at >= 300) { event.preventDefault(); event.stopPropagation(); }
+    },
     dragStart: (event: DragEvent, entry: FolderEntry) => {
       if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.favorite-button')) || (pressed.current?.id === entry.id && pressed.current.blocked)) { event.preventDefault(); event.stopPropagation(); return; }
       // A settled long press belongs to continuous launch/navigation. Do not let HTML drag cancel its capture.
       if (pressed.current?.id === entry.id && performance.now() - pressed.current.at >= 300) { event.preventDefault(); return; }
       if (activeRequest.current || form) { event.preventDefault(); return; }
+      if (pressed.current?.id === entry.id) pressed.current.nativeDrag = true;
       event.stopPropagation(); callbacks.current.cancelGesture(); setContext(null); setDragging(true);
       event.dataTransfer.effectAllowed = 'all';
       event.dataTransfer.setData(REAL_ENTRY_MIME, JSON.stringify({ projectId, itemId, entryId: entry.id, name: entry.name }));

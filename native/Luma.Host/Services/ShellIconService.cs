@@ -11,7 +11,7 @@ namespace Luma.Host.Services;
 /// <summary>Read saved entries only. Two background STA workers and a bounded queue keep Shell handlers off the UI thread.</summary>
 public sealed class ShellIconService
 {
-    private sealed record Key(long Revision, string Project, string Item, string Path, int Size);
+    private sealed record Key(long Revision, SavedTarget Source, string Path, int Size);
     private sealed record Cached(string? DataUrl, DateTimeOffset Expires);
     private static readonly Lazy<BlockingCollection<Action>> WorkQueue = new(() =>
     {
@@ -36,15 +36,21 @@ public sealed class ShellIconService
     public ShellIconService(StateStore store, Func<string, int, string?>? extract = null, TimeSpan? timeout = null)
     { _store = store; _extract = extract ?? Extract; _timeout = timeout ?? TimeSpan.FromSeconds(4); }
 
-    public async Task<string?> GetAsync(string projectId, string itemId, int size = 64)
+    public Task<string?> GetAsync(string projectId, string itemId, int size = 64) =>
+        GetAsync(new SavedTarget { ProjectId = projectId, ItemId = itemId }, size);
+
+    public async Task<string?> GetAsync(SavedTarget source, int size = 64)
     {
-        if (string.IsNullOrWhiteSpace(projectId) || projectId.Length > 200 || string.IsNullOrWhiteSpace(itemId) || itemId.Length > 200 || size is not (32 or 48 or 64 or 96))
+        var validSource = source.ActionId is not null
+            ? ActionGraphValidator.ValidId(source.ActionId) && ActionGraphValidator.ValidId(source.TargetId) && source.ProjectId is null && source.ItemId is null
+            : ActionGraphValidator.ValidId(source.ProjectId) && ActionGraphValidator.ValidId(source.ItemId) && source.TargetId is null;
+        if (!validSource || size is not (32 or 48 or 64 or 96))
             throw new ArgumentException("图标入口编号或尺寸无效。");
         var state = _store.Current;
-        var item = state.Projects.FirstOrDefault(p => p.Id == projectId)?.Items.FirstOrDefault(i => i.Id == itemId);
+        var item = ActionGraphValidator.Find(state, source);
         if (item?.Kind == "url") return IsPngDataUrl(item.WebsiteIcon) ? item.WebsiteIcon : null;
         if (_store.LoadError is not null || item is null || item.Kind == "folder" || PathRules.Validate(item.Path) is not null || item.Path.StartsWith(@"\\?\") || item.Path.StartsWith(@"\\.\")) return null;
-        var key = new Key(state.Revision, projectId, itemId, item.Path, size);
+        var key = new Key(state.Revision, source, item.Path, size);
         Task<string?> task;
         lock (_gate)
         {
@@ -65,7 +71,7 @@ public sealed class ShellIconService
                     {
                         _pending.Remove(key);
                         var current = _store.Current;
-                        if (current.Revision != key.Revision || current.Projects.FirstOrDefault(p => p.Id == key.Project)?.Items.FirstOrDefault(i => i.Id == key.Item)?.Path != key.Path) result = null;
+                        if (current.Revision != key.Revision || ActionGraphValidator.Find(current, key.Source)?.Path != key.Path) result = null;
                         else
                         {
                             RemoveCached(key);

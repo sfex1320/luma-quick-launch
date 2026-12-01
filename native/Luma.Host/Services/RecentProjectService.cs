@@ -240,6 +240,8 @@ public sealed class RecentProjectService
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _timeout;
 
+    public event Action<string>? LocalDocumentOpened;
+
     public RecentProjectService(StateStore store, IRecentProjectSource? source = null,
         Func<string, CancellationToken, string?>? open = null, Func<DateTimeOffset>? clock = null, TimeSpan? timeout = null)
     {
@@ -318,6 +320,8 @@ public sealed class RecentProjectService
         cancel.ThrowIfCancellationRequested();
         var error = _open(cap.Path, cancel);
         if (error is not null) throw new FolderOperationException(ProtocolErrors.AccessDenied, error);
+        try { LocalDocumentOpened?.Invoke(cap.Path); }
+        catch (Exception ex) { Log.Warn($"软件最近项目打开历史记录失败：{ex.Message}"); }
         return true;
     });
 

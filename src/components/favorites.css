@@ -4,6 +4,9 @@
 .dock-favorites{display:flex;align-items:center;gap:8px;align-self:stretch;flex-shrink:0;padding:0 8px;border-radius:13px;background:#41614a20;box-shadow:inset 0 1px 4px #344d3912}
 .dock-favorite-divider{align-self:center;height:48%;width:1px;flex-shrink:0;background:#41614a45;margin:0 4px}
 .dock-favorites .dock-slot{height:100%}
+.dock-workflows{display:flex;align-items:center;gap:8px;align-self:stretch;flex-shrink:0;padding:0 8px;border-radius:13px;background:#43617820;box-shadow:inset 0 1px 4px #344d5912}
+.dock-workflows .dock-slot{height:100%}
+:root[data-theme="dark"] .dock-workflows{background:#14263670}
 .stack-header-actions{display:flex;align-items:center;gap:2px;flex-shrink:0}
 .recent-row{position:relative}.recent-row>button:first-child{width:100%;padding-right:27px}
 .recent-list .favorite-button{display:grid;padding:0}

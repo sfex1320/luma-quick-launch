@@ -52,6 +52,23 @@ public class LaunchServiceTests : IDisposable
         Assert.Equal(1, _shell.LaunchCount);
     }
 
+    [Fact]
+    public void TimedOutProbesKeepTheirSlotsUntilTheIoActuallyFinishes()
+    {
+        SaveOneProject("bounded", @"D:\Bounded");
+        using var release = new ManualResetEventSlim();
+        using var completed = new CountdownEvent(2);
+        var probes = 0;
+        _probe.Hook = _ => { Interlocked.Increment(ref probes); release.Wait(); completed.Signal(); return false; };
+        var service = new LaunchService(_store, _shell, _probe, TimeSpan.FromMilliseconds(80));
+        try
+        {
+            for (var i = 0; i < 8; i++) Assert.False(service.OpenItem("bounded-" + i, "bounded", "main").Accepted);
+            Assert.Equal(2, Volatile.Read(ref probes));
+        }
+        finally { release.Set(); completed.Wait(3000); }
+    }
+
     private void SaveOneProject(string projectId, string path)
     {
         var state = TestStates.OneProject(projectId, path);

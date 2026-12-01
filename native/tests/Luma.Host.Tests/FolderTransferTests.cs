@@ -2,6 +2,7 @@ using System.IO;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using Luma.Host.Bridge;
 using Luma.Host.Services;
 using Microsoft.Win32.SafeHandles;
@@ -49,6 +50,37 @@ public class FolderTransferTests : IDisposable
         Assert.Equal("first source", File.ReadAllText(Path.Combine(Target, "one.txt")));
         Assert.Equal(operation == "copy", File.Exists(source));
         Assert.Empty(_shell.Launched); Assert.Equal(1, _store.Current.Revision);
+    }
+
+    [Fact]
+    public async Task MoveBetweenSiblingDirectoriesViaTransferPath()
+    {
+        var from = Path.Combine(Source, "from");
+        var to = Path.Combine(Source, "to");
+        Directory.CreateDirectory(from); Directory.CreateDirectory(to);
+        var source = Path.Combine(from, "nested.txt");
+        File.WriteAllText(source, "nested data");
+        var changes = new List<(string Change, string Path, string? OldPath, bool Directory)>();
+        _service.DiskChanged += (change, path, oldPath, directory) => changes.Add((change, path, oldPath, directory));
+        var state = _store.Current;
+        state.Projects.Single().Items.Single().Path = to;
+        Assert.Equal(SaveOutcome.Saved, _store.Save(state, state.Revision).Outcome);
+        var target = await _folders.ListAsync("dock", "target", "main");
+        var result = await _service.TransferAsync("dock", "target", "main", target.FolderId, [source], "move");
+        Assert.True(result.Completed); Assert.Equal(1, result.ChangedCount);
+        Assert.False(File.Exists(source));
+        Assert.Equal("nested data", File.ReadAllText(Path.Combine(to, "nested.txt")));
+        Assert.Equal(("moved", Path.Combine(to, "nested.txt"), source, false), Assert.Single(changes));
+    }
+
+    [Fact]
+    public async Task MoveAllowsAnExplorerStyleOpenFileHandle()
+    {
+        var source = Path.Combine(Source, "one.txt");
+        using var explorer = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var result = await Transfer("move", source);
+        Assert.True(result.Completed);
+        Assert.Equal("first source", File.ReadAllText(Path.Combine(Target, "one.txt")));
     }
 
     [Fact]
@@ -287,6 +319,99 @@ public class FolderTransferTests : IDisposable
             Assert.Equal("first source", File.ReadAllText(Path.Combine(Source, "one.txt"))); Assert.Empty(Directory.GetFileSystemEntries(other));
         }
         finally { Directory.Delete(other, false); }
+    }
+
+    [Fact]
+    public async Task CrossVolumeCopyFromTempDriveToTestOutputPreservesFilesAndStreams()
+    {
+        if (string.Equals(Path.GetPathRoot(_base), Path.GetPathRoot(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase)) return;
+        var other = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "transfer-copy-volume-fixture-" + Guid.NewGuid().ToString("N")));
+        Assert.StartsWith(Path.GetFullPath(AppContext.BaseDirectory), other);
+        Directory.CreateDirectory(other);
+        try
+        {
+            var folder = Path.Combine(Source, "tree");
+            Directory.CreateDirectory(Path.Combine(folder, "nested"));
+            File.WriteAllText(Path.Combine(folder, "nested", "child.txt"), "nested payload");
+            File.WriteAllText(Path.Combine(Source, "one.txt:Zone.Identifier"), "ZoneId=3");
+            var state = _store.Current; state.Projects[0].Items[0].Path = other;
+            Assert.Equal(SaveOutcome.Saved, _store.Save(state, state.Revision).Outcome);
+            var result = await Transfer("copy", Path.Combine(Source, "one.txt"), folder);
+            Assert.True(result.Completed); Assert.Equal(2, result.ChangedCount);
+            Assert.Equal("first source", File.ReadAllText(Path.Combine(other, "one.txt")));
+            Assert.Equal("ZoneId=3", File.ReadAllText(Path.Combine(other, "one.txt:Zone.Identifier")));
+            Assert.Equal("nested payload", File.ReadAllText(Path.Combine(other, "tree", "nested", "child.txt")));
+            Assert.Equal("first source", File.ReadAllText(Path.Combine(Source, "one.txt")));
+        }
+        finally
+        {
+            var expectedRoot = Path.GetFullPath(AppContext.BaseDirectory);
+            if (!other.StartsWith(expectedRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unsafe fixture cleanup path");
+            Directory.Delete(other, true);
+        }
+    }
+
+    [Fact]
+    public async Task ClipboardPasteCopyFromTempDriveToTestOutputUsesCrossVolumeTransfer()
+    {
+        if (string.Equals(Path.GetPathRoot(_base), Path.GetPathRoot(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase)) return;
+        var other = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "clipboard-copy-volume-fixture-" + Guid.NewGuid().ToString("N")));
+        Assert.StartsWith(Path.GetFullPath(AppContext.BaseDirectory), other);
+        Directory.CreateDirectory(other);
+        try
+        {
+            var state = _store.Current; state.Projects[0].Items[0].Path = other;
+            Assert.Equal(SaveOutcome.Saved, _store.Save(state, state.Revision).Outcome);
+            var clipboard = new CrossVolumeClipboard(Path.Combine(Source, "one.txt"));
+            var router = new BridgeRouter(_store, new LaunchService(_store, _shell), new FakePicker(), new FakeWindows(), new ImmediateSync(), folders: _folders, clipboard: clipboard);
+            var client = new FakeClient("dock"); router.Attach(client);
+            async Task<JsonElement> Call(string method, object parameters)
+            {
+                var id = Guid.NewGuid().ToString("N");
+                await router.HandleMessage(client, JsonSerializer.Serialize(new { protocol = 1, type = "request", id, method, @params = parameters }));
+                return JsonDocument.Parse(client.Sent.Last(message => message.Contains(id))).RootElement.Clone();
+            }
+            var prepared = await Call("clipboard.prepare", new { });
+            Assert.True(prepared.GetProperty("ok").GetBoolean(), prepared.ToString());
+            var token = prepared.GetProperty("result").GetProperty("token").GetString()!;
+            var listing = await Call("folder.list", new { projectId = "target", itemId = "main" });
+            var folderId = listing.GetProperty("result").GetProperty("folderId").GetString()!;
+            var pasted = await Call("folder.paste", new { token, targetProject = "target", targetItem = "main", targetFolderId = folderId });
+            Assert.True(pasted.GetProperty("ok").GetBoolean(), pasted.ToString());
+            Assert.True(pasted.GetProperty("result").GetProperty("completed").GetBoolean(), pasted.ToString());
+            Assert.Equal("first source", File.ReadAllText(Path.Combine(other, "one.txt")));
+            Assert.Equal("first source", File.ReadAllText(Path.Combine(Source, "one.txt")));
+        }
+        finally
+        {
+            var expectedRoot = Path.GetFullPath(AppContext.BaseDirectory);
+            if (!other.StartsWith(expectedRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unsafe fixture cleanup path");
+            Directory.Delete(other, true);
+        }
+    }
+
+    private sealed class CrossVolumeClipboard(string path) : IFileClipboard
+    {
+        public FileClipboardData Read() => new([path], "copy", 1);
+        public void Write(string path, string operation) => throw new NotSupportedException();
+        public void ClearIfUnchanged(uint sequence) { }
+    }
+
+    [Fact]
+    public void TransferFailureDiagnosticsExposeOnlyOperationLevelDetails()
+    {
+        var line = FolderMutationService.FormatTransferFailure("copy", 2, "C:", "G:", ProtocolErrors.IoError);
+        Assert.Contains("operation=copy sources=2 sourceVolumes=C: targetVolume=G:", line);
+        Assert.Contains("code=IO_ERROR reason=filesystem-io", line);
+        Assert.DoesNotContain(Source, line, StringComparison.OrdinalIgnoreCase);
+        var crossVolume = FolderMutationService.FormatTransferFailure("move", 1, "C:", "G:", ProtocolErrors.InvalidRequest,
+            "目前只支持同一磁盘卷内移动；请在资源管理器中处理跨卷移动。 C:\\private\\secret.txt");
+        Assert.Contains("reason=cross-volume-move", crossVolume);
+        Assert.DoesNotContain("secret.txt", crossVolume);
+        var invalid = FolderMutationService.FormatTransferFailure("copy\nC:\\private\\secret.txt", 1, "unresolved", null, "secret.txt");
+        Assert.Contains("operation=invalid", invalid);
+        Assert.Contains("code=unknown", invalid);
+        Assert.DoesNotContain("secret.txt", invalid);
     }
 
     private static async Task Error(string code, Func<Task> action) => Assert.Equal(code, (await Assert.ThrowsAsync<FolderOperationException>(action)).Code);

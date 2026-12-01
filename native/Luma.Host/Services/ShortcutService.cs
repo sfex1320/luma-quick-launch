@@ -54,6 +54,8 @@ public sealed class ShortcutService : IDisposable
     }
     public IReadOnlyList<ShortcutStatus> GetStatus()
     {
+        // Explicit status refresh retries failed registrations once; no keyboard polling.
+        Reconcile();
         var state=_state();
         return (state.Preferences.Shortcuts??[]).Select(b=>
         {
@@ -84,7 +86,7 @@ public sealed class ShortcutService : IDisposable
         if(_lastFired.TryGetValue(binding.Id,out var last) && now-last<TimeSpan.FromMilliseconds(250)) return false;
         _lastFired[binding.Id]=now;
         var serial=++_serial;
-        if(binding.Action!="item") { _dispatch(binding,serial);return true; }
+        if(binding.Action is not ("item" or "workflow")) { _dispatch(binding,serial);return true; }
         _inFlight.Add(binding.Id);
         try { return await _launch(binding,"shortcut:"+serial); }
         catch(Exception ex) { Log.Warn($"快捷键启动失败：{ex.Message}");return false; }

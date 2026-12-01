@@ -72,6 +72,7 @@ public static class RuntimePreflight
             return false;
         }
     }
+    internal static bool HasTrustedEmbeddedSignature(string path)=>File.Exists(path)&&NativeMethods.VerifyEmbeddedSignature(path)==0;
 
     internal static bool HasMicrosoftPublisher(X500DistinguishedName subject)
     {
